@@ -4,12 +4,15 @@ import com.intellij.icons.AllIcons
 import com.intellij.ide.actions.RevealFileAction
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.logger
+import com.intellij.openapi.fileChooser.FileChooser
+import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.ide.CopyPasteManager
 import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.progress.Task
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
+import com.intellij.openapi.util.io.FileUtil
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.ui.ColorUtil
 import com.intellij.ui.DocumentAdapter
@@ -26,6 +29,7 @@ import com.mahadi.claudesessions.ClaudeSessionScanner
 import com.mahadi.claudesessions.ClaudeSessionVirtualFile
 import com.mahadi.claudesessions.ClaudeTranscriptReader
 import com.mahadi.claudesessions.McpRuntime
+import com.mahadi.claudesessions.NewSession
 import com.mahadi.claudesessions.SessionAutoTagger
 import com.mahadi.claudesessions.SessionDeleter
 import com.mahadi.claudesessions.SessionExporter
@@ -51,6 +55,7 @@ import java.awt.event.KeyAdapter
 import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import java.io.File
 import javax.swing.JButton
 import javax.swing.JCheckBoxMenuItem
 import javax.swing.JComponent
@@ -68,7 +73,8 @@ import javax.swing.tree.TreeSelectionModel
 
 private val LOG = logger<SessionBrowserPanel>()
 
-private const val AUTO_REFRESH_INTERVAL_MILLIS = 30_000
+private const val RUNNING_WINDOW_MILLIS = 20_000L
+private const val NEW_SESSION_FOLDER_LIMIT = 8
 private const val SESSION_ROW_HEIGHT = 40
 private const val GROUP_ROW_HEIGHT = 26
 private const val INDENT_PER_LEVEL = 20
@@ -136,11 +142,14 @@ class SessionBrowserPanel(
     private val environmentChip = DropdownChip("") { anchor -> showEnvironmentPopup(anchor) }
     private val refreshButton = JButton(AllIcons.Actions.Refresh).apply {
         isFocusable = false
-        addActionListener { reload() }
+        addActionListener { reload(keepView = true) }
+    }
+    private val newSessionChip: ActionChip = ActionChip("+ New session", primary = true) { showNewSessionMenu() }.apply {
+        toolTipText = "Start a new Claude session in a folder, and talk to it from here"
     }
     private val syncStrip = TeamSyncStatusStrip(project)
-    private val autoRefreshTimer = Timer(AUTO_REFRESH_INTERVAL_MILLIS) {
-        if (!project.isDisposed) reload()
+    private val autoRefreshTimer = Timer(SessionSettings.autoRefreshSeconds() * 1000) {
+        if (!project.isDisposed) reload(keepView = true, showBusy = false)
     }.apply { isRepeats = true }
     private var allSessions: List<ClaudeSession> = emptyList()
     private var contentMatchIds: Set<String> = emptySet()
@@ -215,11 +224,19 @@ class SessionBrowserPanel(
             add(actions, BorderLayout.EAST)
         }
 
-        val filterRow = JBPanel<JBPanel<*>>(FlowLayout(FlowLayout.LEFT, JBUI.scale(7), 0)).apply {
+        // The chips on the left drop off if the window is too narrow; "New session" keeps its place.
+        val filterRow = JBPanel<JBPanel<*>>(BorderLayout(JBUI.scale(7), 0)).apply {
             isOpaque = false
             border = JBUI.Borders.emptyTop(7)
-            add(environmentChip)
-            add(filterChip)
+            add(
+                JBPanel<JBPanel<*>>(OverflowRowLayout(JBUI.scale(7))).apply {
+                    isOpaque = false
+                    add(environmentChip)
+                    add(filterChip)
+                },
+                BorderLayout.CENTER,
+            )
+            add(newSessionChip, BorderLayout.EAST)
         }
 
         refreshEnvironmentCombo()
@@ -387,6 +404,36 @@ class SessionBrowserPanel(
             )
         }
         menu.show(anchor, 0, anchor.height + JBUI.scale(2))
+    }
+
+    /**
+     * This project's folder first, then the folders sessions already exist in, most recent first.
+     * A folder that has since been deleted is left out: Claude cannot be started in it.
+     */
+    private fun showNewSessionMenu() {
+        val folders = (listOfNotNull(project.basePath) + allSessions.sortedByDescending { it.lastModifiedMillis }.map { it.projectPath })
+            .distinct()
+            .filter { File(it).isDirectory }
+            .take(NEW_SESSION_FOLDER_LIMIT)
+
+        val menu = JPopupMenu()
+        folders.forEach { folder ->
+            menu.add(menuItem(FileUtil.getLocationRelativeToUserHome(folder)) { openNewSession(folder) })
+        }
+        if (folders.isNotEmpty()) menu.addSeparator()
+        menu.add(menuItem("Choose folder…") { chooseFolderForNewSession() })
+        menu.show(newSessionChip, 0, newSessionChip.height + JBUI.scale(2))
+    }
+
+    private fun chooseFolderForNewSession() {
+        val chosen = FileChooser.chooseFile(FileChooserDescriptorFactory.createSingleFolderDescriptor(), project, null) ?: return
+        openNewSession(chosen.path)
+    }
+
+    private fun openNewSession(folder: String) {
+        val session = NewSession.create(folder)
+        LOG.info("Opening new session ${session.sessionId} in $folder")
+        openTranscript(session)
     }
 
     private fun applyAutoRefreshSetting() {
@@ -646,9 +693,17 @@ class SessionBrowserPanel(
     private fun copyToClipboard(text: String) =
         CopyPasteManager.getInstance().setContents(StringSelection(text))
 
-    private fun reload() {
-        tree.setPaintBusy(true)
-        tree.emptyText.text = "Loading sessions…"
+    /**
+     * [keepView] leaves the groups you opened open and the selected rows selected, which is what a
+     * refresh of the same list should do; switching account or folder starts the view afresh.
+     * [showBusy] is off for the timer, because a scan that usually takes milliseconds would
+     * otherwise flash a spinner every few seconds.
+     */
+    private fun reload(keepView: Boolean = false, showBusy: Boolean = true) {
+        if (showBusy) {
+            tree.setPaintBusy(true)
+            tree.emptyText.text = "Loading sessions…"
+        }
         ApplicationManager.getApplication().executeOnPooledThread {
             val sessions = try {
                 scanner.scan()
@@ -659,7 +714,7 @@ class SessionBrowserPanel(
                 allSessions = sessions
                 tree.setPaintBusy(false)
                 tree.emptyText.text = if (sessions.isEmpty()) "No Claude sessions found" else "No matches"
-                rebuildTree(searchField.text)
+                rebuildTree(searchField.text, keepView)
             }
         }
     }
@@ -718,8 +773,10 @@ class SessionBrowserPanel(
         }
     }
 
-    private fun rebuildTree(rawFilter: String?) {
+    private fun rebuildTree(rawFilter: String?, keepView: Boolean = false) {
         val filter = rawFilter?.trim()?.lowercase().orEmpty()
+        val previousExpansion = if (keepView) groupExpansion() else null
+        val selectedIds = if (keepView) selectedSessions().map { it.sessionId }.toSet() else emptySet()
         val filtered = allSessions.filter { session ->
             matchesQuickFilters(session) &&
                 (filter.isEmpty() || quickMatches(session, filter) || session.sessionId in contentMatchIds)
@@ -751,11 +808,46 @@ class SessionBrowserPanel(
         }
         treeModel.reload()
 
-        if (filter.isNotEmpty()) {
-            expandAll()
-        } else if (rootNode.childCount > 0) {
-            tree.expandPath(TreePath(arrayOf<Any>(rootNode, rootNode.getChildAt(0))))
+        when {
+            filter.isNotEmpty() -> expandAll()
+            previousExpansion != null -> restoreExpansion(previousExpansion)
+            rootNode.childCount > 0 -> tree.expandPath(TreePath(arrayOf<Any>(rootNode, rootNode.getChildAt(0))))
         }
+        restoreSelection(selectedIds)
+    }
+
+    /** Whether each project group is open, by its path, or null when there is no list yet to remember. */
+    private fun groupExpansion(): Map<String, Boolean>? {
+        if (rootNode.childCount == 0) return null
+        return (0 until rootNode.childCount)
+            .map { index -> rootNode.getChildAt(index) as DefaultMutableTreeNode }
+            .associate { groupNode ->
+                (groupNode.userObject as ProjectGroup).path to tree.isExpanded(TreePath(arrayOf<Any>(rootNode, groupNode)))
+            }
+    }
+
+    /** A group that was not in the list before is opened, so a session started in a new folder is not hidden. */
+    private fun restoreExpansion(previous: Map<String, Boolean>) {
+        for (index in 0 until rootNode.childCount) {
+            val groupNode = rootNode.getChildAt(index) as DefaultMutableTreeNode
+            val group = groupNode.userObject as ProjectGroup
+            if (previous[group.path] != false) tree.expandPath(TreePath(arrayOf<Any>(rootNode, groupNode)))
+        }
+    }
+
+    private fun restoreSelection(sessionIds: Set<String>) {
+        if (sessionIds.isEmpty()) return
+        val selected = ArrayList<TreePath>()
+        for (groupIndex in 0 until rootNode.childCount) {
+            val groupNode = rootNode.getChildAt(groupIndex) as DefaultMutableTreeNode
+            for (sessionIndex in 0 until groupNode.childCount) {
+                val sessionNode = groupNode.getChildAt(sessionIndex) as DefaultMutableTreeNode
+                if ((sessionNode.userObject as ClaudeSession).sessionId in sessionIds) {
+                    selected.add(TreePath(arrayOf<Any>(rootNode, groupNode, sessionNode)))
+                }
+            }
+        }
+        if (selected.isNotEmpty()) tree.selectionPaths = selected.toTypedArray()
     }
 
     private fun expandAll() {
@@ -781,13 +873,14 @@ class SessionBrowserPanel(
  * painter and [SessionBrowserPanel.handleInlineResumeClick] must agree on, and both read the
  * same row width, so the arrow cannot drift away from its own hit target.
  */
-private class SessionRowRenderer : JComponent(), TreeCellRenderer {
+internal class SessionRowRenderer : JComponent(), TreeCellRenderer {
 
     private var group: ProjectGroup? = null
     private var session: ClaudeSession? = null
     private var tags: List<String> = emptyList()
     private var pinned = false
     private var heldBack = false
+    private var active = false
     private var isSelected = false
     private var hasTreeFocus = false
 
@@ -807,6 +900,7 @@ private class SessionRowRenderer : JComponent(), TreeCellRenderer {
         tags = emptyList()
         pinned = false
         heldBack = false
+        active = false
 
         when (val userObject = (value as? DefaultMutableTreeNode)?.userObject) {
             is ProjectGroup -> {
@@ -820,6 +914,7 @@ private class SessionRowRenderer : JComponent(), TreeCellRenderer {
                 pinned = SessionMetadataStore.isPinned(userObject.sessionId)
                 heldBack = SessionMetadataStore.teamSync().enabled &&
                     SessionMetadataStore.isExcludedFromSync(userObject.sessionId)
+                active = System.currentTimeMillis() - userObject.lastModifiedMillis < RUNNING_WINDOW_MILLIS
                 toolTipText = sessionTooltip(userObject)
             }
         }
@@ -909,11 +1004,12 @@ private class SessionRowRenderer : JComponent(), TreeCellRenderer {
         canvas.drawString(truncate(session.title, titleRoom, titleMetrics), titleLeft, titleBaseline)
 
         canvas.font = metaFont
+        val metaLeft = if (active) paintActiveBadge(canvas, contentLeft, metaBaseline, metaMetrics) else contentLeft
         canvas.color = secondaryInk()
         val meta = buildMeta(session)
-        canvas.drawString(meta, contentLeft, metaBaseline)
+        canvas.drawString(meta, metaLeft, metaBaseline)
 
-        paintChips(canvas, contentLeft + metaMetrics.stringWidth(meta) + JBUI.scale(6), metaBaseline, metaMetrics)
+        paintChips(canvas, metaLeft + metaMetrics.stringWidth(meta) + JBUI.scale(6), metaBaseline, metaMetrics)
         paintRowDivider(canvas, contentLeft)
     }
 
@@ -945,10 +1041,35 @@ private class SessionRowRenderer : JComponent(), TreeCellRenderer {
         }
     }
 
-    private fun buildMeta(session: ClaudeSession): String = buildString {
-        append(Ui.relativeTime(session.lastModifiedMillis))
-        session.model?.let { append("  ·  ").append(it) }
-        append("  ·  ").append(session.messageCount).append(" msg")
+    /** An active session says so in place of "just now", which is all its age could tell you. */
+    private fun buildMeta(session: ClaudeSession): String {
+        val parts = ArrayList<String>()
+        if (!active) parts.add(Ui.relativeTime(session.lastModifiedMillis))
+        session.model?.let(parts::add)
+        parts.add("${session.messageCount} msg")
+        return parts.joinToString("  ·  ")
+    }
+
+    /**
+     * A green dot and "Active" for a session whose transcript was written to in the last few
+     * seconds: it is being worked on right now, here or in a terminal. Returns where the rest of the
+     * line starts. The dot trades its colour for the row's ink when selected, as the play arrow does,
+     * so it keeps its contrast on the selection fill.
+     */
+    private fun paintActiveBadge(canvas: Graphics2D, left: Int, baseline: Int, metrics: FontMetrics): Int {
+        val dot = JBUI.scale(6)
+        val tone = if (isSelected) primaryInk() else Ui.GOOD
+        canvas.color = tone
+        canvas.fillOval(left, baseline - metrics.ascent / 2 - dot / 2 + JBUI.scale(1), dot, dot)
+        val label = "Active"
+        val labelLeft = left + dot + JBUI.scale(4)
+        canvas.drawString(label, labelLeft, baseline)
+
+        val separator = "  ·  "
+        val separatorLeft = labelLeft + metrics.stringWidth(label)
+        canvas.color = secondaryInk()
+        canvas.drawString(separator, separatorLeft, baseline)
+        return separatorLeft + metrics.stringWidth(separator)
     }
 
     /**

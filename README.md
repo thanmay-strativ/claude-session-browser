@@ -1,11 +1,11 @@
 # Claude Session Browser
 
 A PyCharm / IntelliJ plugin that puts **every Claude Code session on your machine** in a
-left-hand tool window, grouped by project. Read a session's whole conversation as a
-read-only transcript, resume it in a terminal tab, organise it with tags, see where your
-time actually went — and optionally let Claude search your own history.
+left-hand tool window, grouped by project. Open a session as a live conversation and reply
+to it from the IDE, start a new one, resume it in a terminal tab, organise it with tags, see
+where your time actually went, and optionally let Claude search your own history.
 
-Current version: **1.2.0**. Built against IntelliJ IDEA Community 2025.2, compatible with
+Current version: **1.3.0**. Built against IntelliJ IDEA Community 2025.2, compatible with
 builds 242–299.\* (so it loads in PyCharm 2026.2, Community and Professional).
 
 ---
@@ -17,7 +17,7 @@ builds 242–299.\* (so it loads in PyCharm 2026.2, Community and Professional).
 - Scans the selected account's `projects/*/*.jsonl` — every Claude Code session it holds.
 - Groups by project, with the currently-open project pinned to the top. Pinned sessions
   sort above the rest, then newest first.
-- Each row shows the session's title, then **relative time · model · message count ·
+- Each row shows the session's title, then **relative time (or Active) · model · message count ·
   git branch · tags**. The branch is always shown: it shortens
   (`feature/PROJ-1234-new-thing` → `PROJ-1234-new-thing`) rather than disappearing.
 - **Search matches title, first prompt, project, git branch and tags** — including the
@@ -25,16 +25,27 @@ builds 242–299.\* (so it loads in PyCharm 2026.2, Community and Professional).
 - Quick filters: All · Today · This week · Pinned · Untagged, from a dropdown beside the
   account picker. The **All** toggle sits with the search field, since that is what it widens.
 
-### Read and resume
+### Read, reply and resume
 
-- **Double-click** a session → the transcript opens as an editor tab. Your turns and
-  Claude's are on distinct cards with role badges; tool calls and results sit on a code
-  surface in monospace.
+- **Double-click** a session → it opens as an editor tab. Your turns and Claude's are on
+  distinct cards with role badges. The tool calls and thinking between them fold into one
+  line each; click one to see the command, the diff of an edit, or the output. Each turn ends
+  with how long it took.
+- The tab **follows the session live**, including one that is running in a terminal.
+- **Reply from the box at the bottom**: Enter sends, Shift+Enter is a new line, Esc stops,
+  Up recalls an earlier prompt. Choose the model, effort and permission mode beside it. Claude's
+  answer streams in, and when it wants to run a tool you get an **Allow / Deny** card in the
+  conversation. If another window is writing to the same session, the box waits so the two
+  cannot mix up.
+- **+ New session** (under the search field) starts a fresh session in this project or any
+  folder you pick.
+- In the list, a session that was just written to is marked **Active**. The list refreshes
+  every 10 seconds and keeps your open groups and selection.
 - **Files touched** is a searchable dropdown — pick a file to copy its path, or ⌘-click
   several to copy them all.
-- **The play button at the start of any row** resumes that session immediately
-  (`claude --resume <id>`), no need to open it first. The transcript also has a
-  **Continue session** button.
+- **The play button at the start of any row** resumes that session immediately in a
+  terminal tab (`claude --resume <id>`), no need to open it first. The conversation tab also
+  has an **Open in Terminal** button.
 - Resume opens in the IDE's normal (reworked) terminal, so the tab looks and behaves like
   one you opened yourself. If launching ever fails, the command is copied to the clipboard.
 

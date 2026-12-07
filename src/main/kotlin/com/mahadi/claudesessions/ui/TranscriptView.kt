@@ -2,51 +2,84 @@ package com.mahadi.claudesessions.ui
 
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.ide.CopyPasteManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.ui.ColoredListCellRenderer
+import com.intellij.ui.DocumentAdapter
+import com.intellij.ui.SearchTextField
 import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBPanel
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.panels.VerticalLayout
+import com.intellij.util.concurrency.AppExecutorUtil
 import com.intellij.util.ui.JBFont
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
+import com.mahadi.claudesessions.ChatListener
+import com.mahadi.claudesessions.ClaudeBinaryLocator
+import com.mahadi.claudesessions.ClaudeChatProcess
 import com.mahadi.claudesessions.ClaudeTranscriptReader
 import com.mahadi.claudesessions.EntryKind
+import com.mahadi.claudesessions.PermissionRequest
 import com.mahadi.claudesessions.SessionFileTracker
 import com.mahadi.claudesessions.SessionResumer
 import com.mahadi.claudesessions.SessionTags
 import com.mahadi.claudesessions.TranscriptEntry
+import com.mahadi.claudesessions.TranscriptMeta
+import com.mahadi.claudesessions.TranscriptTail
+import com.mahadi.claudesessions.TailUpdate
 import com.mahadi.claudesessions.model.ClaudeSession
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Dimension
 import java.awt.FlowLayout
-import java.awt.Font
+import java.awt.Rectangle
 import java.awt.datatransfer.StringSelection
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
 import java.text.SimpleDateFormat
 import java.util.Date
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import javax.swing.BoxLayout
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JList
-import javax.swing.JTextArea
 import javax.swing.ListSelectionModel
+import javax.swing.OverlayLayout
+import javax.swing.Scrollable
+import javax.swing.Timer
+import javax.swing.event.DocumentEvent
 
-private const val HEADER_TEXT_MAX_WIDTH = 620
+private val LOG = logger<TranscriptView>()
+
 private const val HEADER_TAG_LIMIT = 4
+private const val RENDER_BATCH = 40
+private const val POLL_MILLIS = 450L
+private const val LIVE_RENDER_MILLIS = 90
+private const val MIN_WORKED_MILLIS = 5_000L
+private const val BOTTOM_TOLERANCE = 24
+private const val EXTERNAL_ACTIVITY_MILLIS = 8_000L
+private const val OWN_ACTIVITY_GRACE_MILLIS = 5_000L
+private const val INTERRUPT_PREFIX = "[Request interrupted"
+
+private class RenderedEntry(val entry: TranscriptEntry, val blocks: List<MarkdownBlock>)
+
+private class PendingPrompt(val text: String, val card: MessageCard)
 
 /**
- * Read-only viewer for one session: a header carrying the session's identity and the resume
- * action, above the conversation as a stack of message cards.
+ * One session as a live conversation: the header carrying its identity, a search strip, the
+ * messages, and under them the box you reply from.
  *
- * The two speakers are marked out and everything between them is kept quiet: your turns carry a
- * blue badge on a tinted card with an accent rail, Claude's a green badge on the plain card
- * surface, and tool traffic sits on the code surface in monospace behind a grey chip. Giving all
- * five kinds their own hue would make a long transcript harder to scan, not easier.
+ * The messages follow the transcript file as it grows, so a session running anywhere else shows up
+ * here as it happens, and one run from this tab streams in as it is written. A person's two kinds
+ * of turn get a card each. Everything Claude does between them, the tool calls and the thinking, is
+ * kept to one quiet line apiece and opened only on demand, because that is most of a session by
+ * volume and rarely what you came looking for.
  */
 class TranscriptView(
     private val project: Project,
@@ -54,6 +87,71 @@ class TranscriptView(
 ) : JBPanel<TranscriptView>(BorderLayout()) {
 
     private var filesTouched: List<String> = emptyList()
+
+    private val messages = MessageColumn()
+    private val scrollPane = JBScrollPane(messages)
+    private val tail = TranscriptTail(session.transcriptPath)
+    private val pill = JumpToLatestPill { stickAndScrollToBottom() }
+
+    private val searchableRows = ArrayList<SearchableRow>()
+    private val toolRows = HashMap<String, ToolRow>()
+    private var activityGroup: ActivityGroup? = null
+    private var placeholder: JComponent? = null
+
+    private var turnStartMillis: Long? = null
+    private var turnEndMillis: Long? = null
+    private var turnFooter: WorkedRow? = null
+
+    /** Rows that exist only on screen and always sit last: a half-written reply, a question, a not-yet-saved prompt. */
+    private val transients = ArrayList<JComponent>()
+    private val pendingPrompts = ArrayDeque<PendingPrompt>()
+    private val permissionCards = ArrayList<PermissionCard>()
+    private var liveCard: LiveReplyCard? = null
+    private var liveText = ""
+    private val liveTimer = Timer(LIVE_RENDER_MILLIS) { renderLive() }.apply { isRepeats = false }
+
+    private var meta = TranscriptMeta()
+    private val userPrompts = ArrayList<String>()
+
+    private var loaded = false
+    private var disposed = false
+    private var poller: ScheduledFuture<*>? = null
+
+    private var stickToBottom = true
+    private var programmaticScroll = false
+
+    private var chat: ClaudeChatProcess? = null
+    private var turnsInFlight = 0
+    private var runningSinceMillis: Long? = null
+    private var currentActivity: String? = null
+    private val workingTimer = Timer(1000) { refreshRunning() }
+
+    private var lastOwnActivityMillis = 0L
+    private var externalUntilMillis = 0L
+    private var blockOverridden = false
+    private val externalTimer = Timer(1000) { expireExternalBlock() }
+
+    private val searchField = SearchTextField(false)
+    private val matchLabel = JBLabel().apply {
+        font = JBFont.small()
+        foreground = Ui.inkMuted
+    }
+    private val previousChip = ActionChip("↑") { step(-1) }.apply { toolTipText = "Previous match" }
+    private val nextChip = ActionChip("↓") { step(1) }.apply { toolTipText = "Next match" }
+
+    private var matches: List<SearchableRow> = emptyList()
+    private var currentMatch = -1
+
+    private val inputBar: ChatInputBar = ChatInputBar(object : ChatInputBar.Listener {
+        override fun onSend(text: String) = sendPrompt(text)
+
+        override fun onStop() = stopTurn()
+
+        override fun onOverrideBlock() {
+            blockOverridden = true
+            inputBar.setBlocked(null)
+        }
+    })
 
     /**
      * Icon leads, text follows — the layout every `JButton` uses, so nothing can land on top of
@@ -73,26 +171,102 @@ class TranscriptView(
         add(filesTouchedButton)
     }
 
+    /** Set once the file on disk has been read and shown; tests wait on it. */
+    internal val isLoaded: Boolean get() = loaded
+
     init {
         background = UIUtil.getPanelBackground()
-        add(buildHeader(), BorderLayout.NORTH)
-
-        val messages = JBPanel<JBPanel<*>>(VerticalLayout(JBUI.scale(8))).apply {
-            border = JBUI.Borders.empty(14, 18)
-            isOpaque = false
-        }
 
         add(
-            JBScrollPane(messages).apply {
-                border = JBUI.Borders.empty()
-                viewport.isOpaque = false
-                isOpaque = false
-                verticalScrollBar.unitIncrement = JBUI.scale(16)
+            JBPanel<JBPanel<*>>(BorderLayout()).apply {
+                background = UIUtil.getPanelBackground()
+                border = JBUI.Borders.customLine(Ui.CARD_BORDER, 0, 0, 1, 0)
+                add(buildHeader(), BorderLayout.NORTH)
+                add(buildSearchStrip(), BorderLayout.SOUTH)
             },
-            BorderLayout.CENTER,
+            BorderLayout.NORTH,
         )
+        add(buildConversation(), BorderLayout.CENTER)
+        add(inputBar, BorderLayout.SOUTH)
 
-        loadAsync(messages)
+        inputBar.setMeta(meta, session.gitBranch)
+        loadAsync()
+    }
+
+    /** The box to type in, so a tab opened to reply is ready for the first keystroke. */
+    fun preferredFocus(): JComponent = inputBar.inputComponent
+
+    fun dispose() {
+        disposed = true
+        poller?.cancel(false)
+        liveTimer.stop()
+        workingTimer.stop()
+        externalTimer.stop()
+        chat?.close()
+        chat = null
+    }
+
+    private fun buildConversation(): JComponent {
+        scrollPane.apply {
+            border = JBUI.Borders.empty()
+            viewport.isOpaque = false
+            isOpaque = false
+            verticalScrollBar.unitIncrement = JBUI.scale(16)
+            alignmentX = 0.5f
+            alignmentY = 1.0f
+        }
+        // OverlayLayout lines the children's alignment points up, so both share the bottom edge:
+        // with the scroll pane at 0.5 the pill landed halfway up the conversation.
+        pill.alignmentX = 0.5f
+        pill.alignmentY = 1.0f
+        pill.border = JBUI.Borders.emptyBottom(14)
+
+        val bar = scrollPane.verticalScrollBar
+        var lastValue = bar.value
+        bar.addAdjustmentListener {
+            if (bar.value == lastValue) return@addAdjustmentListener
+            lastValue = bar.value
+            if (!programmaticScroll) {
+                stickToBottom = isAtBottom()
+                pill.setShown(!stickToBottom)
+            }
+        }
+        // A wider or narrower window re-wraps everything, which moves the bottom; stay on it.
+        messages.addComponentListener(object : ComponentAdapter() {
+            override fun componentResized(event: ComponentEvent) {
+                if (loaded && stickToBottom) ApplicationManager.getApplication().invokeLater { scrollToBottom() }
+            }
+        })
+
+        // The pill goes first so it is painted over the conversation, not under it.
+        return JBPanel<JBPanel<*>>().apply {
+            layout = OverlayLayout(this)
+            isOpaque = false
+            add(pill)
+            add(scrollPane)
+        }
+    }
+
+    private fun isAtBottom(): Boolean {
+        val bar = scrollPane.verticalScrollBar
+        return bar.value + bar.visibleAmount >= bar.maximum - JBUI.scale(BOTTOM_TOLERANCE)
+    }
+
+    private fun scrollToBottom() {
+        programmaticScroll = true
+        try {
+            scrollPane.validate()
+            val bar = scrollPane.verticalScrollBar
+            bar.value = bar.maximum
+        } finally {
+            programmaticScroll = false
+        }
+        pill.setShown(false)
+    }
+
+    private fun stickAndScrollToBottom() {
+        stickToBottom = true
+        scrollToBottom()
     }
 
     private fun buildHeader(): JComponent {
@@ -103,78 +277,508 @@ class TranscriptView(
                 JBLabel(session.title).apply {
                     font = JBFont.label().asBold().biggerOn(3f)
                     alignmentX = LEFT_ALIGNMENT
-                    // WEST keeps its full preferred width, so an unbounded title would run under
-                    // the Continue button. Capped here, the label ellipsises instead.
-                    maximumSize = Dimension(JBUI.scale(HEADER_TEXT_MAX_WIDTH), Int.MAX_VALUE)
                 }
             )
             add(metaChips())
             add(filesTouchedRow.apply { alignmentX = LEFT_ALIGNMENT })
         }
 
-        val continueButton = JButton("Continue session", AllIcons.Actions.Execute).apply {
+        val terminalButton = JButton("Open in Terminal", AllIcons.Actions.Execute).apply {
             toolTipText = "Resume in a new Terminal tab (claude --resume ${session.sessionId})"
+            isFocusable = false
             addActionListener { SessionResumer.resume(project, session) }
         }
 
-        return JBPanel<JBPanel<*>>(BorderLayout()).apply {
-            background = UIUtil.getPanelBackground()
-            border = JBUI.Borders.compound(
-                JBUI.Borders.customLine(Ui.CARD_BORDER, 0, 0, 1, 0),
-                JBUI.Borders.empty(14, 18),
-            )
-            add(titles, BorderLayout.WEST)
+        return JBPanel<JBPanel<*>>(BorderLayout(JBUI.scale(12), 0)).apply {
+            isOpaque = false
+            border = JBUI.Borders.empty(14, 18, 8, 18)
+            add(titles, BorderLayout.CENTER)
             add(
                 JBPanel<JBPanel<*>>(FlowLayout(FlowLayout.RIGHT, 0, 0)).apply {
                     isOpaque = false
-                    add(continueButton)
+                    add(terminalButton)
                 },
                 BorderLayout.EAST,
             )
         }
     }
 
+    /**
+     * Find, rather than filter: a match is scrolled to and marked, and every other message stays
+     * where it was. Hiding the non-matching cards would take away the thing that makes a match
+     * worth finding: what was said around it.
+     */
+    private fun buildSearchStrip(): JComponent {
+        searchField.textEditor.emptyText.text = "Search this conversation…"
+        searchField.toolTipText = "Matches message text, tool commands and tool output"
+        searchField.addDocumentListener(object : DocumentAdapter() {
+            override fun textChanged(event: DocumentEvent) = applySearch()
+        })
+        searchField.textEditor.addActionListener { step(1) }
+
+        val controls = JBPanel<JBPanel<*>>(FlowLayout(FlowLayout.RIGHT, JBUI.scale(5), 0)).apply {
+            isOpaque = false
+            add(matchLabel)
+            add(previousChip)
+            add(nextChip)
+        }
+
+        return JBPanel<JBPanel<*>>(BorderLayout(JBUI.scale(8), 0)).apply {
+            isOpaque = false
+            border = JBUI.Borders.empty(0, 18, 10, 18)
+            add(searchField, BorderLayout.CENTER)
+            add(controls, BorderLayout.EAST)
+        }
+    }
+
+    /** Laid out as a row that drops what does not fit, so a narrow tab loses a chip instead of breaking the header. */
     private fun metaChips(): JComponent =
-        JBPanel<JBPanel<*>>(FlowLayout(FlowLayout.LEFT, JBUI.scale(4), JBUI.scale(4))).apply {
+        JBPanel<JBPanel<*>>(OverflowRowLayout(JBUI.scale(4))).apply {
             isOpaque = false
             alignmentX = LEFT_ALIGNMENT
+            border = JBUI.Borders.empty(4, 0)
             add(Chip(session.projectName, Ui.ACCENT))
             add(Chip(SimpleDateFormat("MMM d, yyyy · HH:mm").format(Date(session.lastModifiedMillis))))
             add(Chip("${session.messageCount} messages"))
             session.model?.let { add(Chip(it)) }
             session.gitBranch?.takeIf { it.isNotBlank() && it != "HEAD" }?.let { add(Chip(it)) }
-            // Bounded: this row lays out on one line, so an unbounded tag list widens the header
-            // until it reaches the Continue button.
             SessionTags.all(session).take(HEADER_TAG_LIMIT).forEach { add(Chip("#$it")) }
         }
 
-    private fun loadAsync(messages: JBPanel<*>) {
-        messages.add(Ui.mutedRow("Loading conversation…"))
+    private fun loadAsync() {
+        val exists = session.transcriptPath.toFile().isFile
+        placeholder = Ui.mutedRow(if (exists) "Loading conversation…" else "New session in ${session.projectName}. Ask Claude something below to begin.")
+        messages.add(placeholder)
 
         ApplicationManager.getApplication().executeOnPooledThread {
-            val entries = try {
-                ClaudeTranscriptReader().read(session.transcriptPath)
+            val update = try {
+                synchronized(tail) { tail.poll() }
             } catch (throwable: Throwable) {
-                emptyList()
+                LOG.warn("Could not read transcript ${session.transcriptPath}", throwable)
+                null
             }
-            val filesTouched = try {
+            val touched = try {
                 SessionFileTracker.filesTouched(session.transcriptPath)
             } catch (throwable: Throwable) {
                 emptyList()
             }
-            ApplicationManager.getApplication().invokeLater {
-                messages.removeAll()
-                if (entries.isEmpty()) {
-                    messages.add(Ui.mutedRow("No readable messages in this session."))
-                } else {
-                    entries.forEach { messages.add(messageCard(it)) }
+            // Parsing happens here, off the UI thread; only the Swing components are built on it.
+            val rendered = update?.entries?.map { RenderedEntry(it, blocksFor(it)) } ?: emptyList()
+
+            ApplicationManager.getApplication().invokeLater({
+                if (disposed) return@invokeLater
+                update?.let { mergeMeta(it) }
+                if (rendered.isEmpty() && exists) {
+                    placeholder?.let { (it as? JBLabel)?.text = "No readable messages in this session." }
                 }
-                messages.revalidate()
-                messages.repaint()
-                showFilesTouched(filesTouched)
-            }
+                showFilesTouched(touched)
+                addInBatches(rendered, 0)
+            }, ModalityState.any())
         }
     }
+
+    private fun blocksFor(entry: TranscriptEntry): List<MarkdownBlock> =
+        if (entry.kind == EntryKind.USER || entry.kind == EntryKind.ASSISTANT) Markdown.parse(entry.text) else emptyList()
+
+    /**
+     * Rows are added a batch at a time.
+     *
+     * Sessions here run to hundreds of messages. Building them all in one pass holds the UI thread
+     * for the whole job; handing the remainder back to the event queue lets the transcript appear
+     * at once and stay scrollable while the tail is still arriving.
+     */
+    private fun addInBatches(rendered: List<RenderedEntry>, from: Int) {
+        val until = minOf(from + RENDER_BATCH, rendered.size)
+        for (index in from until until) appendEntry(rendered[index])
+        messages.revalidate()
+        messages.repaint()
+        if (until < rendered.size) {
+            ApplicationManager.getApplication().invokeLater({ addInBatches(rendered, until) }, ModalityState.any())
+        } else {
+            finishInitialLoad()
+        }
+    }
+
+    private fun finishInitialLoad() {
+        if (disposed) return
+        loaded = true
+        inputBar.setHistory(userPrompts.toList())
+        inputBar.setMeta(meta, session.gitBranch)
+        if (searchField.text.isNotBlank()) applySearch()
+        scrollToBottom()
+        poller = AppExecutorUtil.getAppScheduledExecutorService()
+            .scheduleWithFixedDelay({ pollOnce() }, POLL_MILLIS, POLL_MILLIS, TimeUnit.MILLISECONDS)
+    }
+
+    /**
+     * Reads what has been appended since last time and hands it to the UI thread.
+     *
+     * Enqueued from inside the lock: two callers polling at once must reach the UI thread in the
+     * order they read the file, or a message could be shown before the one it answers.
+     */
+    private fun pollOnce() {
+        if (disposed || !loaded) return
+        if (!isShowing && chat?.isAlive != true) return
+        try {
+            synchronized(tail) {
+                val update = tail.poll() ?: return
+                val rendered = update.entries.map { RenderedEntry(it, blocksFor(it)) }
+                ApplicationManager.getApplication().invokeLater({ applyUpdate(update, rendered) }, ModalityState.any())
+            }
+        } catch (throwable: Throwable) {
+            LOG.warn("Could not follow transcript ${session.transcriptPath}", throwable)
+        }
+    }
+
+    private fun pollNowInBackground() {
+        AppExecutorUtil.getAppExecutorService().execute { pollOnce() }
+    }
+
+    private fun applyUpdate(update: TailUpdate, rendered: List<RenderedEntry>) {
+        if (disposed) return
+        if (update.restarted) resetRows()
+        rendered.forEach(::appendEntry)
+        mergeMeta(update)
+        inputBar.setHistory(userPrompts.toList())
+        inputBar.setMeta(meta, session.gitBranch)
+        if (turnsInFlight == 0) clearPendingPrompts()
+        if (rendered.isNotEmpty()) notePossibleExternalWriter()
+        afterAppend()
+        if (searchField.text.isNotBlank() && rendered.isNotEmpty()) applySearch()
+    }
+
+    private fun mergeMeta(update: TailUpdate) {
+        meta = meta.mergedWith(update.meta)
+    }
+
+    private fun resetRows() {
+        messages.removeAll()
+        searchableRows.clear()
+        toolRows.clear()
+        transients.clear()
+        permissionCards.clear()
+        pendingPrompts.clear()
+        userPrompts.clear()
+        liveCard = null
+        activityGroup = null
+        turnFooter = null
+        turnStartMillis = null
+        turnEndMillis = null
+        placeholder = null
+    }
+
+    private fun afterAppend() {
+        messages.revalidate()
+        messages.repaint()
+        if (loaded && stickToBottom) scrollToBottom()
+    }
+
+    // -- committed rows: what the transcript file says ------------------------------------
+
+    private fun appendEntry(rendered: RenderedEntry) {
+        placeholder?.let {
+            messages.remove(it)
+            placeholder = null
+        }
+        val entry = rendered.entry
+        when (entry.kind) {
+            EntryKind.USER -> addUserMessage(rendered)
+            EntryKind.ASSISTANT -> {
+                activityGroup = null
+                addRow(MessageCard(entry, rendered.blocks))
+            }
+
+            EntryKind.THINKING -> addActivity(ThinkingRow(entry))
+            EntryKind.TOOL_USE -> {
+                val row = ToolRow(entry)
+                entry.toolUseId?.let { toolRows[it] = row }
+                addActivity(row)
+            }
+
+            EntryKind.TOOL_RESULT -> {
+                val row = entry.toolUseId?.let { toolRows[it] }
+                if (row != null) {
+                    row.attachResult(entry)
+                } else {
+                    addActivity(ToolRow(TranscriptEntry(EntryKind.TOOL_USE, "Result", toolName = "Result")).also { it.attachResult(entry) })
+                }
+            }
+        }
+        if (entry.kind != EntryKind.USER) {
+            entry.timestampMillis?.let { turnEndMillis = it }
+            updateWorkedFooter()
+            if (liveCard != null) clearLive()
+        }
+    }
+
+    private fun addUserMessage(rendered: RenderedEntry) {
+        val entry = rendered.entry
+        if (entry.text.startsWith(INTERRUPT_PREFIX)) {
+            addRow(NoteRow("Interrupted"))
+            return
+        }
+        removePendingPromptMatching(entry.text)
+        activityGroup = null
+        turnFooter = null
+        turnStartMillis = entry.timestampMillis
+        turnEndMillis = null
+        userPrompts.add(entry.text)
+        addRow(MessageCard(entry, rendered.blocks))
+    }
+
+    private fun addRow(row: JComponent) {
+        insertCommitted(row)
+        (row as? SearchableRow)?.let(searchableRows::add)
+    }
+
+    private fun addActivity(row: ExpandableRow) {
+        val group = activityGroup ?: ActivityGroup().also {
+            activityGroup = it
+            insertCommitted(it)
+        }
+        group.addRow(row)
+        searchableRows.add(row)
+    }
+
+    /** New rows go in front of the footer and the on-screen-only rows, which stay last. */
+    private fun insertCommitted(component: JComponent) {
+        val footerCount = if (turnFooter?.parent === messages) 1 else 0
+        messages.add(component, messages.componentCount - transients.size - footerCount)
+    }
+
+    private fun updateWorkedFooter() {
+        val start = turnStartMillis ?: return
+        val end = turnEndMillis ?: return
+        if (end - start < MIN_WORKED_MILLIS) return
+        val footer = turnFooter ?: WorkedRow().also {
+            turnFooter = it
+            messages.add(it, messages.componentCount - transients.size)
+        }
+        footer.show(end - start, end)
+    }
+
+    // -- on-screen-only rows ----------------------------------------------------------------
+
+    private fun addTransient(component: JComponent) {
+        messages.add(component)
+        transients.add(component)
+        afterAppend()
+    }
+
+    private fun removeTransient(component: JComponent) {
+        messages.remove(component)
+        transients.remove(component)
+        afterAppend()
+    }
+
+    private fun addPendingPrompt(text: String) {
+        val entry = TranscriptEntry(EntryKind.USER, text, timestampMillis = System.currentTimeMillis())
+        val card = MessageCard(entry, Markdown.parse(text))
+        pendingPrompts.addLast(PendingPrompt(text, card))
+        addTransient(card)
+    }
+
+    private fun removePendingPromptMatching(text: String) {
+        val match = pendingPrompts.firstOrNull { it.text == text.trim() } ?: return
+        pendingPrompts.remove(match)
+        removeTransient(match.card)
+    }
+
+    private fun clearPendingPrompts() {
+        pendingPrompts.toList().forEach { removeTransient(it.card) }
+        pendingPrompts.clear()
+    }
+
+    private fun onLiveText(text: String) {
+        liveText = text
+        if (!liveTimer.isRunning) liveTimer.start()
+    }
+
+    private fun renderLive() {
+        if (liveText.isBlank()) {
+            clearLive()
+            return
+        }
+        val card = liveCard ?: LiveReplyCard().also {
+            liveCard = it
+            addTransient(it)
+        }
+        card.showText(liveText)
+        afterAppend()
+    }
+
+    private fun clearLive() {
+        liveText = ""
+        liveTimer.stop()
+        liveCard?.let(::removeTransient)
+        liveCard = null
+    }
+
+    private fun addNote(text: String, tone: Color?) {
+        addRow(NoteRow(text, tone))
+        afterAppend()
+    }
+
+    // -- talking to Claude ------------------------------------------------------------------
+
+    private fun sendPrompt(text: String) {
+        val process = ensureChat() ?: return
+        lastOwnActivityMillis = System.currentTimeMillis()
+        addPendingPrompt(text)
+        turnsInFlight++
+        runningSinceMillis = runningSinceMillis ?: System.currentTimeMillis()
+        currentActivity = null
+        workingTimer.start()
+        refreshRunning()
+        stickAndScrollToBottom()
+        process.send(text)
+    }
+
+    /**
+     * The running process, or a new one if the options changed since it started and it is idle.
+     * Model, effort and permission mode are start-up flags, so changing one means a fresh process,
+     * which resumes the same session from its file; while a turn is running it would cut that turn
+     * off, so the change waits for the next idle moment.
+     */
+    private fun ensureChat(): ClaudeChatProcess? {
+        val wanted = inputBar.options
+        chat?.let { current ->
+            if (current.isAlive && (current.options == wanted || turnsInFlight > 0)) return current
+            current.close()
+            chat = null
+        }
+        return try {
+            ClaudeChatProcess(session, wanted, ChatEvents()).also {
+                it.start()
+                chat = it
+            }
+        } catch (exception: Exception) {
+            LOG.warn("Could not start Claude for session ${session.sessionId}", exception)
+            addNote("Could not start Claude at ${ClaudeBinaryLocator.resolve()}: ${exception.message}", Ui.BAD)
+            null
+        }
+    }
+
+    private fun stopTurn() {
+        currentActivity = "Stopping"
+        refreshRunning()
+        chat?.interrupt()
+    }
+
+    private fun refreshRunning() {
+        val waiting = permissionCards.isNotEmpty()
+        val running = turnsInFlight > 0
+        if (!running) {
+            workingTimer.stop()
+            runningSinceMillis = null
+        }
+        val seconds = runningSinceMillis?.let { (System.currentTimeMillis() - it) / 1000 } ?: 0
+        val clock = "%d:%02d".format(seconds / 60, seconds % 60)
+        val status = when {
+            !running -> null
+            waiting -> "Waiting for your approval  ·  $clock"
+            else -> "${currentActivity ?: "Working"}  ·  $clock"
+        }
+        inputBar.setRunning(running, status)
+    }
+
+    private fun onEdt(action: () -> Unit) {
+        ApplicationManager.getApplication().invokeLater({ if (!disposed) action() }, ModalityState.any())
+    }
+
+    private fun finishTurn(failure: String?) {
+        lastOwnActivityMillis = System.currentTimeMillis()
+        turnsInFlight = (turnsInFlight - 1).coerceAtLeast(0)
+        if (turnsInFlight == 0) currentActivity = null
+        clearLive()
+        failure?.let { addNote("Claude reported an error: $it", Ui.BAD) }
+        refreshRunning()
+        pollNowInBackground()
+    }
+
+    private fun handleExit(exitCode: Int, errorTail: String) {
+        chat = null
+        turnsInFlight = 0
+        currentActivity = null
+        clearLive()
+        permissionCards.toList().forEach { dismissPermission(it) }
+        refreshRunning()
+        val detail = errorTail.takeIf { it.isNotBlank() }?.let { "\n$it" }.orEmpty()
+        addNote("Claude stopped unexpectedly (exit code $exitCode) for session ${session.sessionId}.$detail", Ui.BAD)
+    }
+
+    private fun showPermission(request: PermissionRequest) {
+        lastOwnActivityMillis = System.currentTimeMillis()
+        if (request.toolName == "AskUserQuestion") {
+            chat?.deny(request, "Questions cannot be answered from this view yet. Ask in plain text instead.")
+            addNote("Claude asked a question this view cannot show yet. Reply in plain text, or open the session in the Terminal.", Ui.ATTENTION)
+            return
+        }
+        lateinit var card: PermissionCard
+        card = PermissionCard(
+            request,
+            onAllow = { remember ->
+                chat?.allow(request, remember)
+                dismissPermission(card)
+            },
+            onDeny = {
+                chat?.deny(request, "Denied by the user in the Claude Sessions panel.")
+                dismissPermission(card)
+            },
+        )
+        permissionCards.add(card)
+        addTransient(card)
+        refreshRunning()
+        stickAndScrollToBottom()
+    }
+
+    private fun dismissPermission(card: PermissionCard) {
+        permissionCards.remove(card)
+        removeTransient(card)
+        refreshRunning()
+    }
+
+    private inner class ChatEvents : ChatListener {
+        override fun onTextSoFar(text: String) = onEdt { onLiveText(text) }
+
+        override fun onStatus(status: String?) = onEdt {
+            currentActivity = status
+            refreshRunning()
+        }
+
+        override fun onBlockCommitted() = pollNowInBackground()
+
+        override fun onPermissionRequest(request: PermissionRequest) = onEdt { showPermission(request) }
+
+        override fun onTurnFinished(failure: String?) = onEdt { finishTurn(failure) }
+
+        override fun onExit(exitCode: Int, errorTail: String) = onEdt { handleExit(exitCode, errorTail) }
+    }
+
+    // -- another window writing to the same file ----------------------------------------------
+
+    /**
+     * New lines arriving that this tab did not cause mean something else is writing the session.
+     * Two writers to one file interleave their histories, so the box is disabled until it goes
+     * quiet, with a way past that for a person who knows the other one is idle.
+     */
+    private fun notePossibleExternalWriter() {
+        val now = System.currentTimeMillis()
+        val ours = chat?.isAlive == true && turnsInFlight > 0 || now - lastOwnActivityMillis < OWN_ACTIVITY_GRACE_MILLIS
+        if (ours || blockOverridden) return
+        externalUntilMillis = now + EXTERNAL_ACTIVITY_MILLIS
+        inputBar.setBlocked("Active in another window. Replying here could mix the two conversations up.")
+        externalTimer.restart()
+    }
+
+    private fun expireExternalBlock() {
+        if (System.currentTimeMillis() < externalUntilMillis) return
+        externalTimer.stop()
+        blockOverridden = false
+        inputBar.setBlocked(null)
+    }
+
+    // -- files touched and search -------------------------------------------------------------
 
     private fun showFilesTouched(paths: List<String>) {
         filesTouched = paths
@@ -212,57 +816,78 @@ class TranscriptView(
             .showUnderneathOf(filesTouchedButton)
     }
 
-    private fun messageCard(entry: TranscriptEntry): JComponent {
-        val isUser = entry.kind == EntryKind.USER
-        val card = Card(
-            surface = surfaceFor(entry.kind),
-            rail = if (isUser) Ui.ACCENT else null,
-        ).apply {
-            border = JBUI.Borders.empty(9, if (isUser) 16 else 12, 10, 12)
+    private fun applySearch() {
+        val query = searchField.text.trim()
+        val found = if (query.isEmpty()) {
+            emptyList()
+        } else {
+            searchableRows.filter { row -> row.searchText.contains(query, ignoreCase = true) }
+        }
+        val hits = found.toHashSet()
+        searchableRows.forEach { row ->
+            val isHit = row in hits
+            row.markMatch(isHit)
+            row.showQuery(if (isHit) query else "")
         }
 
-        val heading = JBPanel<JBPanel<*>>(FlowLayout(FlowLayout.LEFT, JBUI.scale(5), 0)).apply {
-            isOpaque = false
-            add(roleBadge(entry.kind))
-            entry.toolName?.takeIf { entry.kind == EntryKind.TOOL_USE }?.let { add(Chip(it)) }
+        matches = found
+        currentMatch = -1
+        updateMatchLabel()
+        if (found.isNotEmpty()) step(1)
+    }
+
+    private fun step(direction: Int) {
+        if (matches.isEmpty()) return
+        currentMatch = if (currentMatch < 0) {
+            if (direction > 0) 0 else matches.size - 1
+        } else {
+            (currentMatch + direction + matches.size) % matches.size
         }
+        val row = matches[currentMatch] as JComponent
+        row.scrollRectToVisible(Rectangle(0, 0, row.width, row.height))
+        updateMatchLabel()
+    }
 
-        val body = JTextArea(entry.text).apply {
-            isEditable = false
-            lineWrap = true
-            wrapStyleWord = true
-            isOpaque = false
-            foreground = if (isMonospace(entry.kind)) Ui.inkMuted else Ui.ink
-            font = if (isMonospace(entry.kind)) {
-                JBFont.create(Font(Font.MONOSPACED, Font.PLAIN, JBUI.scaleFontSize(12f)))
-            } else {
-                UIUtil.getLabelFont()
-            }
-            border = JBUI.Borders.emptyTop(4)
+    private fun updateMatchLabel() {
+        val query = searchField.text.trim()
+        matchLabel.text = when {
+            query.isEmpty() -> ""
+            matches.isEmpty() -> "No matches"
+            currentMatch < 0 -> "${matches.size} found"
+            else -> "${currentMatch + 1} of ${matches.size}"
         }
+        val navigable = matches.size > 1
+        previousChip.isVisible = navigable
+        nextChip.isVisible = navigable
+    }
+}
 
-        card.add(heading, BorderLayout.NORTH)
-        card.add(body, BorderLayout.CENTER)
-        return card
+/**
+ * The message column.
+ *
+ * [getScrollableTracksViewportWidth] is the load-bearing part: it pins the column to the
+ * viewport's width. Without it the column takes its width from its widest child, so one long
+ * unbroken line in a code block widens the whole transcript and every paragraph re-wraps to
+ * that width instead of to the window.
+ */
+private class MessageColumn : JBPanel<MessageColumn>(VerticalLayout(JBUI.scale(8))), Scrollable {
+
+    init {
+        border = JBUI.Borders.empty(14, 18)
+        isOpaque = false
     }
 
-    private fun surfaceFor(kind: EntryKind): Color = when (kind) {
-        EntryKind.USER -> Ui.ACCENT_WASH
-        EntryKind.ASSISTANT -> Ui.CARD_SURFACE
-        else -> Ui.CODE_SURFACE
-    }
+    override fun getPreferredScrollableViewportSize(): Dimension = preferredSize
 
-    /** The two speakers get a coloured, icon-bearing badge; the machinery between them stays quiet. */
-    private fun roleBadge(kind: EntryKind): JComponent = when (kind) {
-        EntryKind.USER -> RoleBadge("YOU", Ui.ROLE_YOU, AllIcons.General.User)
-        EntryKind.ASSISTANT -> RoleBadge("CLAUDE", Ui.ROLE_CLAUDE, AllIcons.Actions.Lightning)
-        EntryKind.THINKING -> Chip("thinking")
-        EntryKind.TOOL_USE -> Chip("tool")
-        EntryKind.TOOL_RESULT -> Chip("result")
-    }
+    override fun getScrollableUnitIncrement(visibleRect: Rectangle, orientation: Int, direction: Int): Int =
+        JBUI.scale(16)
 
-    private fun isMonospace(kind: EntryKind): Boolean =
-        kind == EntryKind.TOOL_USE || kind == EntryKind.TOOL_RESULT
+    override fun getScrollableBlockIncrement(visibleRect: Rectangle, orientation: Int, direction: Int): Int =
+        visibleRect.height
+
+    override fun getScrollableTracksViewportWidth(): Boolean = true
+
+    override fun getScrollableTracksViewportHeight(): Boolean = false
 }
 
 /** File name first, its directory after it in grey — the name is what identifies the row. */

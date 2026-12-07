@@ -232,6 +232,22 @@ character budget) so no single call can flood the caller's context.
   to `claude-session-cache stats` and parsing its JSON, so the plugin needs no
   SQLite dependency and there is one implementation of the queries.
 
+## 1.3.0: the conversation tab (built)
+
+The viewer became a conversation you can reply to, and the list got lighter and more honest.
+
+- A headless `claude -p` stream-json process per tab behind a reply box, chosen over typing into
+  the Terminal tab because it gives structured events (permission requests, streaming text, a clean
+  interrupt) instead of scraped screen output. The transcript file stays the single source for
+  committed rows; stream events only drive a half-written reply.
+- The tab follows the transcript file live, so a session running anywhere shows up as it happens.
+- A quieter transcript: grouped tool activity as one line each, diffs, "Worked for", jump pill.
+- List: Active marker, 10s refresh that keeps its view, an incremental scan, "+ New session".
+- A headless snapshot harness so the UI can be looked at, not only reasoned about.
+
+Not done, and worth a decision: AskUserQuestion support, a virtual list for very long sessions,
+honouring the OS reduce-motion setting, "fork to reply" for a session another window is driving.
+
 ## Future scope (not started)
 
 1. **Semantic search** — FTS5 covers keyword recall; embeddings would catch

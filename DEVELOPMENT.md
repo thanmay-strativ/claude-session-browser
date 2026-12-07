@@ -51,17 +51,25 @@ build.gradle.kts                 version, IntelliJ platform deps, MCP bundling t
 updatePlugins.xml                 custom repository descriptor for in-IDE auto-update (§5)
 src/main/resources/META-INF/plugin.xml   description + change-notes (bump with the version)
 src/main/kotlin/com/mahadi/claudesessions/
-  ui/SessionBrowserPanel.kt      1057  tool window: toolbar, tree, painted row renderer, context menu
+  ui/SessionBrowserPanel.kt      1195  tool window: toolbar, tree, painted row renderer, context menu, New session
   ui/StatsView.kt                 664  stats dialog + all chart components
   ui/SessionSettingsDialog.kt     349  environment (account) editor
-  ui/DesignSystem.kt              299  validated palette, Card, Chip, RoleBadge, StatTile, bar primitives
-  ui/TranscriptView.kt            285  read-only conversation viewer
+  ui/DesignSystem.kt              848  validated palette, Card, Chip, ActionChip, OverflowRowLayout, StatTile, bar primitives
+  ui/TranscriptView.kt            908  the conversation tab: header, search, follows the file, drives the chat process
+  ui/TranscriptRows.kt            747  every row: message cards, one-line tool rows, diffs, permission card
+  ui/ChatInputBar.kt              552  reply box, send/stop button, model/effort/mode pickers, jump-to-latest pill
+  ui/TranscriptText.kt            248  wrapped prose and code panes
+  ui/Markdown.kt                  248  Markdown subset to blocks and HTML
+  ui/Motion.kt                     48  the few animations, in one place, switchable off for tests
   McpRuntime.kt                   319  extract/install/upgrade the Python server, launchd agent
   SessionMetadataStore.kt         291  metadata.json read/write, environments, active account
   UsageStatsService.kt            189  per-account usage from transcripts (14-day window)
   SessionResumer.kt               182  opens claude --resume in a terminal tab
-  ClaudeSessionScanner.kt         150  transcript -> ClaudeSession list
-  ClaudeTranscriptReader.kt       136  transcript -> ordered TranscriptEntry list
+  ClaudeSessionScanner.kt         190  transcript -> ClaudeSession list, remembers files that did not change
+  ClaudeChatProcess.kt            278  the headless claude process behind the reply box
+  TranscriptTail.kt                78  follows a growing transcript, parsing only whole new lines
+  NewSession.kt                    40  a session id and transcript path before the file exists
+  ClaudeTranscriptReader.kt       264  one transcript line -> TranscriptEntry list (+ model, mode, context size)
   CacheStatsService.kt            108  reads the Python CLI's JSON stats
   McpRegistrationService.kt       105  claude mcp add/remove, per-account config file
   SessionTags.kt                   80  derived (automatic) tags
@@ -78,7 +86,7 @@ mcp-server/src/claude_session_cache/
   redact.py                        52  secret redaction on ingest
 ```
 
-Total: ~4,700 lines Kotlin, ~1,700 lines Python.
+Total: ~10,300 lines Kotlin (plus ~700 of tests under `src/test`), ~1,700 lines Python.
 
 ---
 
@@ -90,7 +98,9 @@ Total: ~4,700 lines Kotlin, ~1,700 lines Python.
   open project to the top. Pinned sessions sort above the rest, then newest first.
 - **Two-line painted rows** (`SessionRowRenderer`, a hand-painted `TreeCellRenderer`):
   - Line 1: play button · pin dot (if pinned) · title (ellipsised)
-  - Line 2: relative time · model · message count · **branch chip** · tag chips
+  - Line 2: relative time · model · message count · **branch chip** · tag chips. A session
+    whose transcript was written to in the last 20 seconds shows a green dot and **Active**
+    in place of the relative time.
 - **Play button at the row start** resumes the session without opening it. Its hit target
   is the leading 24px strip. See §7 for why it is leading and not trailing.
 - The **branch is never dropped**: it is drawn before tags and shortens
@@ -104,21 +114,54 @@ Total: ~4,700 lines Kotlin, ~1,700 lines Python.
 - Context menu: open, continue, rename, reset title, edit tags, suggest tags (AI), pin,
   export Markdown, copy id, copy resume command, reveal in Finder, delete (single or
   multi-selection).
-- Auto-refresh every 30s (toggleable); stops when the panel is not displayable.
+- Auto-refresh every 10s (toggleable, `SessionSettings.autoRefreshSeconds()`); stops when the
+  panel is not displayable. A refresh keeps the groups you opened and the selected rows, shows
+  no spinner, and `ClaudeSessionScanner` only re-reads a transcript whose size or modified
+  time changed (a custom title is applied at read time, so renaming does not need the file).
+- **+ New session** (second toolbar row): a menu of this project's folder and the folders
+  sessions already exist in, plus Choose folder. It opens an empty conversation tab; the
+  session is created by the first message.
 
-### 3.2 Transcript viewer (editor tab, on double-click)
+### 3.2 Conversation tab (editor tab, on double-click)
 
-- Header: title (capped width so it can't slide under the button), metadata chips
-  (project, date, message count, model, branch, up to 4 tags), **Continue session**.
+The tab is a live conversation. `TranscriptTail` follows the transcript file as it grows (a byte
+offset plus a carry for a half-written last line, polled every 450ms while the tab is showing),
+so a session running in a terminal appears here as it happens.
+
+- Header: title, metadata chips (project, date, message count, model, branch, up to 4 tags,
+  dropped from the right when the tab is narrow), **Open in Terminal**.
 - **Files touched** is a searchable dropdown (`Files touched (12)`): file name in front,
   directory greyed behind it. Enter/click copies the **full path**; ⌘-click several to copy
   them newline-separated; type to filter.
-- Messages as cards. Roles are distinguished by surface, rail and badge:
-  - **YOU** — blue badge + user icon, accent-washed card, 3px accent rail
-  - **CLAUDE** — green badge + lightning icon, plain card surface
-  - thinking / tool / result — grey chip, code surface, monospace
-- Colour is the badge fill and the icon, never the label text — small text in a mid-tone
-  hue misses 4.5:1 contrast on every surface it sits on.
+- Your messages and Claude's replies are cards, distinguished by surface, rail and badge (YOU is
+  blue, CLAUDE is green). Colour is the badge fill and the icon, never the label text: small text
+  in a mid-tone hue misses 4.5:1 contrast on every surface it sits on.
+- Everything between two messages, the tool calls and the thinking, is one quiet block with one
+  painted line per step (`RowHeader`): a status dot, the tool name, what it was about, and
+  "+3 -1" for an edit. A line opens on click to show the full command, a diff for
+  Edit/MultiEdit/Write, or the output (first 12 lines, then "Show all"). A row's body is not
+  built until it is first opened. A turn that took 5 seconds or more ends with "Worked for 1m 14s".
+- Search highlights the matched text inside rows and steps through the matches with Enter.
+- The view sticks to the bottom while you are at the bottom. Scroll away and a **Jump to latest**
+  pill fades in.
+
+**Replying (`ChatInputBar`, at the bottom of the tab)**
+
+- Enter sends, Shift+Enter is a new line, Esc stops the turn, Up and Down walk earlier prompts.
+  Under the box: model, effort and permission-mode pickers (remembered across sessions; "Session
+  default" passes no flag), the context size read from the transcript, and the branch.
+- Backend: one `claude -p --input-format stream-json --output-format stream-json --verbose
+  --include-partial-messages --permission-prompt-tool stdio` process per tab, started on the first
+  message with `--resume <id>`, or `--session-id <uuid>` for a new session, under the account's
+  `CLAUDE_CONFIG_DIR`. Changing a picker restarts the process the next time it is idle.
+- One rendering path: committed rows always come from the file. Stream events only drive a
+  half-written "live" card and an optimistic copy of your prompt, which the real rows replace.
+- A tool that needs approval arrives as a `control_request` (`can_use_tool`) and shows as an
+  inline card: Allow, "Allow and remember" when Claude Code offered a suggestion, Deny. Without
+  `--permission-prompt-tool stdio`, a tool needing approval is denied silently.
+- If lines appear in the file that this tab did not cause, the box is disabled until the file has
+  been quiet for 8 seconds, with a "Reply anyway" override: two writers to one JSONL interleave
+  their histories.
 
 ### 3.3 Stats dialog
 
@@ -263,7 +306,8 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21     # JVM 21 is required
 ### Install into the running IDE
 
 ```bash
-PLUGINS="$HOME/Library/Application Support/JetBrains/PyCharm2026.2/plugins"
+# use the folder named after the PyCharm you run (PyCharm2026.3 as of 1.3.0)
+PLUGINS="$HOME/Library/Application Support/JetBrains/PyCharm2026.3/plugins"
 rm -rf "$PLUGINS/claude-session-browser"
 unzip -q -o build/distributions/claude-session-browser-<version>.zip -d "$PLUGINS"
 ls "$PLUGINS/claude-session-browser/lib/"          # confirm the new version's jar is there
@@ -354,6 +398,22 @@ grep -rl "claude_session_cache" /tmp/csbcheck | wc -l   # CONTROL: must be > 0
 unzip -p /tmp/csb.jar META-INF/plugin.xml | grep -m1 "<h4>"   # version stamp
 ```
 
+### Checking the plugin against a newer IDE
+
+`./gradlew verifyPlugin` does not work with an IDE you already have installed: with a local IDE
+the Gradle plugin (2.9.0) registers it as a second platform dependency and stops with "The
+'intellijPlatformDependency' configuration already contains ... IC-2025.2". Run JetBrains' Plugin
+Verifier directly instead. Download `verifier-cli-<version>-all.jar` from Maven Central
+(`org/jetbrains/intellij/plugins/verifier-cli`), compare it to the published `.sha1`, then, on
+**one line**:
+
+```bash
+java -jar verifier-cli-1.411-all.jar check-plugin build/distributions/claude-session-browser-1.3.0.zip \
+  /Applications/PyCharm.app/Contents -verification-reports-dir /tmp/verifier-reports
+```
+
+It creates a report folder in the current directory unless `-verification-reports-dir` is given.
+
 ### The Python is self-updating (important)
 
 `McpRuntime.install()` is idempotent and does `pip install --upgrade`, but for a long time
@@ -422,6 +482,7 @@ itself. `since-build`/`until-build` in the descriptor should track `build.gradle
 | 1.1.19 | Branch always visible on a row; shortens instead of disappearing; detached `HEAD` shown |
 | 1.2.0 | **Team knowledge base**: schema v4 `owner` column; `export`/`import`/`sync` CLI (per-session JSONL in a private git repo, tombstones retract held-back sessions); `scope` on the MCP search tools plus a configurable default; one launchd agent (`refresh`) doing both indexing and sync; sync status strip with countdown; "Share with team" per session; export filters (min messages, max age), pause, custom redaction patterns, failure notifications; redesigned settings/health/toolbar; MCP registration covers every account; auto-tagger stdin/stderr fix |
 | 1.2.2 | Team sync no longer stays blocked when gitleaks flags a non-secret shape (e.g. a Figma `fileKey=`) — `_gitleaks_clean` now scans with a bundled allowlist config instead of gitleaks' bare defaults; the Health tab's scheduled-job status decodes launchd's raw wait status instead of printing it (a script exiting 1 no longer reads as "status 256") |
+| 1.3.0 | **Conversation tab**: reply box (send, stop, history, model/effort/mode pickers) over a headless `claude -p` stream-json process; live follow of the transcript file; inline Allow/Deny cards; one-line tool rows, diffs, "Worked for"; Jump to latest; search highlighting; "+ New session"; list shows Active sessions, refreshes every 10s keeping its expansion and selection, and re-reads only changed files; tab dispose now stops its timers and process; headless snapshot test harness |
 
 ---
 
@@ -493,8 +554,20 @@ empty; the shell rewrites `grep` to ripgrep so `\|` alternation breaks (use `-E`
 
 ## 8. How things were verified
 
-Since the UI could not be screenshotted from the working environment, logic was validated
-against **real data** instead of assumed:
+Up to 1.2.x the UI could not be screenshotted from the working environment, so logic was
+validated against **real data** instead of assumed. From 1.3.0 there is also a headless render
+harness (`src/test/.../ui/SnapshotSupport.kt`): a test builds a component, lays it out and paints it
+to `build/snapshots/*.png`, which can then be looked at. It covers the conversation at wide and
+narrow widths, expanded rows, the input bar idle, running and blocked, the permission and live
+cards, the Jump pill, and the session list rows. `./gradlew test` runs it all.
+
+- **Plugin Verifier 1.411 against PyCharm 2026.3 (build 263.7307.206)**: compatible. One deprecated
+  call, `FileEditorManager.openFile(VirtualFile, boolean)` in `SessionBrowserPanel.openTranscript`,
+  and a note that `until-build 299.*` is not a real build number (left as it is, on purpose). Not
+  verified against 242 to 251, the lower end of the declared range.
+- **The headless chat process** is covered by `ClaudeChatProcessLiveTest`, which sends one tiny
+  prompt to the real CLI and checks the reply lands where `NewSession` said it would. It spends a few
+  tokens, so it only runs with `CLAUDE_LIVE_TEST=1`.
 
 - **Palette** — run through an OKLCH validator, not eyeballed. Numbers in §4.
 - **Per-account scoping** — proven on a copy of the real 73MB cache: migration attributed
@@ -538,6 +611,25 @@ the most-revisited single file appeared in 57 sessions.
   when adding fields to a persisted class.
 - **`uv`-created venvs have no `pip`** — use `uv pip install --python .venv/bin/python .`.
 - **Never write `AllIcons` names from memory** — compile to confirm they exist.
+- **A headless layout needs several passes.** A wrapped paragraph's height depends on the width
+  its parent gave it, and a parent lays out before it has done so. One `doLayout` sweep leaves
+  text clipped; a real window re-validates until it settles, and `SnapshotSupport.render` does
+  the same (four sweeps).
+- **`JTree.reload()` collapses everything and drops the selection.** The list refreshes every 10s,
+  so `rebuildTree(keepView = true)` records which groups are open and which sessions are selected
+  and puts both back. A group that was not there before opens, so a session started in a new
+  folder is not hidden.
+- **A property whose initializer refers to itself needs an explicit type.** `inputBar`'s listener
+  calls `inputBar.setBlocked(...)`; without `: ChatInputBar` Kotlin reports a recursive type
+  problem and an unrelated "unresolved reference".
+- **Claude Code names a project folder after its working directory with every character that is
+  not a letter or digit turned into `-`** (checked against 32 real folders, and by a real run).
+  Use the canonical path: on macOS a temp directory is under `/private/var`, not `/var`.
+- **Two writers to one transcript interleave their histories.** Hence the "active in another
+  window" guard on the input box.
+- **A tool that needs approval is silently denied in headless mode** unless the process is started
+  with `--permission-prompt-tool stdio`; allow rules in the user's settings hide this, because
+  those tools never need to ask.
 - **Adding a Python query** means: `queries.py` → `cache_stats` dict key → Kotlin parse
   (tolerate absence) → UI section → reinstall → restart → verify all three copies (§5).
 
@@ -545,9 +637,9 @@ the most-revisited single file appeared in 57 sessions.
 
 ## 10. Known limitations / open items
 
-- **No visual verification.** Geometry throughout was reasoned about, not observed —
-  `screencapture` was unavailable in the working environment. Colour and contrast are
-  validated numerically; label collisions and spacing are not.
+- **Visual verification is headless only.** The snapshot harness (§8) shows layout and spacing
+  but not a real IDE: fonts, theme switching and the tool-window chrome are as the test platform
+  gives them. The list toolbar as a whole is not rendered, only its rows.
 - **Derived vs manual tags look identical** in the row chips. Distinguishing them (e.g. a
   dot on manual ones) is unbuilt.
 - **AI tagging is per-session only.** No bulk "suggest tags for selection" — deliberately,
@@ -560,5 +652,15 @@ the most-revisited single file appeared in 57 sessions.
 - **The repo is public**, so anything committed is published. Examples in these docs use
   placeholders (`/Users/YOUR_USERNAME`, `PROJ-1234`) rather than real paths or ticket ids —
   keep it that way. Commits are authored under a GitHub noreply alias, not a real address.
-- The 30s auto-refresh re-scans every transcript; fine at ~460 sessions, unmeasured at
-  several thousand.
+- The 10s auto-refresh lists every transcript folder and stats each file, and reads only the ones
+  that changed. Cheap at ~460 sessions, unmeasured at several thousand.
+- **The conversation is not virtualised.** A 600-turn session is about 21,000 components, which
+  resizes in roughly 65ms. Past a few thousand turns it would need a virtual list.
+- **AskUserQuestion is declined** with a note: the question UI is not built. Claude is told to ask
+  in plain text, and the card says so.
+- **Replying needs the session's folder.** If the original working directory is gone, `claude
+  --resume` cannot find the session from the fallback directory and the note shows its error.
+- **Motion ignores the OS "reduce motion" setting.** The few animations (input growth, the Jump
+  pill, the send button press) are all under 150ms and can be disabled with `Motion.enabled`.
+- **The panel's own changes (Active marker, New session menu, refresh keeping its view) are covered
+  by a row snapshot and by reading the code, not by driving the real tool window.**

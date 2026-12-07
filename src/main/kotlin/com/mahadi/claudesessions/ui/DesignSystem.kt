@@ -1,5 +1,6 @@
 package com.mahadi.claudesessions.ui
 
+import com.intellij.openapi.ide.CopyPasteManager
 import com.intellij.ui.ColorUtil
 import com.intellij.ui.JBColor
 import com.intellij.ui.components.JBLabel
@@ -15,14 +16,18 @@ import java.awt.Component
 import java.awt.Cursor
 import java.awt.Dimension
 import java.awt.Graphics
+import java.awt.Container
 import java.awt.Graphics2D
+import java.awt.LayoutManager
 import java.awt.RenderingHints
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import java.awt.datatransfer.StringSelection
 import java.awt.geom.Rectangle2D
 import java.util.Locale
 import javax.swing.Icon
 import javax.swing.JComponent
+import javax.swing.Timer
 
 /**
  * The plugin's visual language: one data colour, reserved status colours, card surfaces and
@@ -209,9 +214,24 @@ internal class Hairline(private val inset: Int = 0) : JComponent() {
  */
 internal open class Card(
     private val radius: Int = Ui.RADIUS,
-    private val surface: Color = Ui.CARD_SURFACE,
-    private val rail: Color? = null,
+    surface: Color = Ui.CARD_SURFACE,
+    rail: Color? = null,
 ) : JBPanel<Card>(BorderLayout()) {
+
+    /** Settable so a card can be marked out after it is built (the current search hit, say). */
+    var surface: Color = surface
+        set(value) {
+            if (field == value) return
+            field = value
+            repaint()
+        }
+
+    var rail: Color? = rail
+        set(value) {
+            if (field == value) return
+            field = value
+            repaint()
+        }
 
     init {
         isOpaque = false
@@ -578,6 +598,251 @@ internal class Chip(
             canvas.drawString(text, textLeft, (height - metrics.height) / 2 + metrics.ascent)
         } finally {
             canvas.dispose()
+        }
+    }
+}
+
+/**
+ * A copy action, in the same chip language as everything else.
+ *
+ * The confirmation matters more than it looks: a clipboard write is silent, so without the label
+ * flipping to "Copied" the only way to know the click landed is to paste somewhere and check. The
+ * chip is sized to the wider of its two labels, so that flip cannot nudge the row around it.
+ *
+ * [content] is a lambda rather than a string because a transcript holds thousands of these; the
+ * text is assembled when someone actually clicks, not held in memory for every block on screen.
+ */
+internal class CopyChip(
+    private val idleLabel: String = "Copy",
+    private val content: () -> String,
+) : JComponent() {
+
+    private var confirming = false
+    private var hovered = false
+
+    private val horizontalPadding = JBUI.scale(8)
+    private val verticalPadding = JBUI.scale(3)
+
+    private val revert = Timer(CONFIRMATION_MILLIS) {
+        confirming = false
+        repaint()
+    }.apply { isRepeats = false }
+
+    init {
+        font = JBFont.small()
+        isOpaque = false
+        cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+        toolTipText = "Copy to clipboard"
+        addMouseListener(object : MouseAdapter() {
+            override fun mouseEntered(event: MouseEvent) {
+                hovered = true
+                repaint()
+            }
+
+            override fun mouseExited(event: MouseEvent) {
+                hovered = false
+                repaint()
+            }
+
+            override fun mouseReleased(event: MouseEvent) {
+                if (!contains(event.point)) return
+                CopyPasteManager.getInstance().setContents(StringSelection(content()))
+                confirming = true
+                repaint()
+                revert.restart()
+            }
+        })
+    }
+
+    override fun getPreferredSize(): Dimension {
+        val metrics = getFontMetrics(font)
+        return Dimension(
+            maxOf(metrics.stringWidth(idleLabel), metrics.stringWidth(CONFIRMATION)) + horizontalPadding * 2,
+            metrics.height + verticalPadding * 2,
+        )
+    }
+
+    override fun getMinimumSize(): Dimension = preferredSize
+
+    override fun getMaximumSize(): Dimension = preferredSize
+
+    override fun paintComponent(graphics: Graphics) {
+        val canvas = Ui.antialiased(graphics.create())
+        try {
+            val radius = JBUI.scale(7)
+            canvas.color = when {
+                confirming -> Ui.ACCENT_WASH
+                hovered -> Ui.TRACK
+                else -> Ui.CHIP_SURFACE
+            }
+            canvas.fillRoundRect(0, 0, width - 1, height - 1, radius, radius)
+            canvas.color = if (confirming) Ui.ACCENT else Ui.CARD_BORDER
+            canvas.drawRoundRect(0, 0, width - 1, height - 1, radius, radius)
+
+            canvas.font = font
+            val metrics = canvas.fontMetrics
+            val label = if (confirming) CONFIRMATION else idleLabel
+            canvas.color = if (confirming) Ui.ink else Ui.inkMuted
+            canvas.drawString(
+                label,
+                (width - metrics.stringWidth(label)) / 2,
+                (height - metrics.height) / 2 + metrics.ascent,
+            )
+        } finally {
+            canvas.dispose()
+        }
+    }
+
+    private companion object {
+        const val CONFIRMATION = "Copied"
+        const val CONFIRMATION_MILLIS = 1400
+    }
+}
+
+/**
+ * A chip that does something and carries its own state in its label: "Show all 62 lines"
+ * becoming "Show less".
+ *
+ * Separate from [CopyChip] because the label here *is* the state: the caller sets it, rather than
+ * it flipping back on a timer. Painted rather than a `JButton` for the same reason as everything
+ * else in this file: the macOS look-and-feel upper-cases button text.
+ */
+internal class ActionChip(
+    label: String,
+    private val primary: Boolean = false,
+    private val onClick: () -> Unit,
+) : JComponent() {
+
+    private var label: String = label
+    private var hovered = false
+    private var armed = false
+
+    private val horizontalPadding = JBUI.scale(8)
+    private val verticalPadding = JBUI.scale(3)
+
+    init {
+        font = JBFont.small()
+        isOpaque = false
+        cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+        addMouseListener(object : MouseAdapter() {
+            override fun mouseEntered(event: MouseEvent) {
+                hovered = true
+                repaint()
+            }
+
+            override fun mouseExited(event: MouseEvent) {
+                hovered = false
+                armed = false
+                repaint()
+            }
+
+            override fun mousePressed(event: MouseEvent) {
+                armed = true
+                repaint()
+            }
+
+            override fun mouseReleased(event: MouseEvent) {
+                val wasArmed = armed
+                armed = false
+                repaint()
+                if (wasArmed && contains(event.point)) onClick()
+            }
+        })
+    }
+
+    fun setLabel(text: String) {
+        if (label == text) return
+        label = text
+        revalidate()
+        repaint()
+    }
+
+    override fun getPreferredSize(): Dimension {
+        val metrics = getFontMetrics(font)
+        return Dimension(
+            metrics.stringWidth(label) + horizontalPadding * 2,
+            metrics.height + verticalPadding * 2,
+        )
+    }
+
+    override fun getMinimumSize(): Dimension = preferredSize
+
+    override fun getMaximumSize(): Dimension = preferredSize
+
+    override fun paintComponent(graphics: Graphics) {
+        val canvas = Ui.antialiased(graphics.create())
+        try {
+            val radius = JBUI.scale(7)
+            canvas.color = when {
+                primary && armed -> ColorUtil.darker(Ui.ACCENT, 1)
+                primary -> if (hovered) ColorUtil.brighter(Ui.ACCENT, 1) else Ui.ACCENT
+                armed -> Ui.TRACK
+                hovered -> Ui.ACCENT_WASH
+                else -> Ui.CHIP_SURFACE
+            }
+            canvas.fillRoundRect(0, 0, width - 1, height - 1, radius, radius)
+            if (!primary) {
+                canvas.color = Ui.CARD_BORDER
+                canvas.drawRoundRect(0, 0, width - 1, height - 1, radius, radius)
+            }
+
+            canvas.font = font
+            val metrics = canvas.fontMetrics
+            canvas.color = if (primary) Color.WHITE else Ui.inkMuted
+            canvas.drawString(
+                label,
+                (width - metrics.stringWidth(label)) / 2,
+                (height - metrics.height) / 2 + metrics.ascent,
+            )
+        } finally {
+            canvas.dispose()
+        }
+    }
+}
+
+/**
+ * Lays children out left to right and gives the ones that no longer fit no room at all.
+ *
+ * A wrapping `FlowLayout` under-reports its height once it wraps, so a row of chips in a narrow
+ * panel pushed everything below it out of place. Dropping the overflow instead keeps the row one
+ * line tall at any width, and the order of the children is the order of importance: the first to
+ * go is the last one added.
+ *
+ * Hidden children get an empty size rather than `setVisible(false)`: flipping visibility from
+ * inside a layout pass invalidates the very container being laid out.
+ */
+internal class OverflowRowLayout(private val gap: Int) : LayoutManager {
+
+    override fun addLayoutComponent(name: String?, component: Component?) {}
+
+    override fun removeLayoutComponent(component: Component?) {}
+
+    override fun preferredLayoutSize(parent: Container): Dimension {
+        val children = parent.components.filter { it.isVisible }
+        val width = children.sumOf { it.preferredSize.width } + gap * (children.size - 1).coerceAtLeast(0)
+        val height = children.maxOfOrNull { it.preferredSize.height } ?: 0
+        return Dimension(width + parent.insets.left + parent.insets.right, height + parent.insets.top + parent.insets.bottom)
+    }
+
+    override fun minimumLayoutSize(parent: Container): Dimension =
+        Dimension(0, preferredLayoutSize(parent).height)
+
+    override fun layoutContainer(parent: Container) {
+        val insets = parent.insets
+        val right = parent.width - insets.right
+        val rowHeight = parent.height - insets.top - insets.bottom
+        var left = insets.left
+        var full = false
+        for (child in parent.components) {
+            if (!child.isVisible) continue
+            val size = child.preferredSize
+            if (full || left + size.width > right) {
+                full = true
+                child.setBounds(0, 0, 0, 0)
+                continue
+            }
+            child.setBounds(left, insets.top + (rowHeight - size.height) / 2, size.width, size.height)
+            left += size.width + gap
         }
     }
 }

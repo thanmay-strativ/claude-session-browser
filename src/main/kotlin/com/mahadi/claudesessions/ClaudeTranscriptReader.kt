@@ -1,86 +1,193 @@
 package com.mahadi.claudesessions
 
+import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
-import com.intellij.openapi.diagnostic.logger
 import java.nio.file.Path
+import java.time.Instant
 
 enum class EntryKind { USER, ASSISTANT, THINKING, TOOL_USE, TOOL_RESULT }
+
+/** One changed region of a file, as an Edit, MultiEdit or Write tool call described it. */
+data class FileEdit(val path: String, val oldText: String, val newText: String)
 
 data class TranscriptEntry(
     val kind: EntryKind,
     val text: String,
     val toolName: String? = null,
+    /** Set when [text] is only the head of a longer result, so the viewer can say so. */
+    val truncated: Boolean = false,
+    val timestampMillis: Long? = null,
+    /** Links a tool call to its result: both carry the same id. */
+    val toolUseId: String? = null,
+    /** The tool call's full input as readable text, where [text] only has its first line. */
+    val detail: String? = null,
+    val edits: List<FileEdit> = emptyList(),
+    val isError: Boolean = false,
+    val thinkingMillis: Long? = null,
 )
 
-private val LOG = logger<ClaudeTranscriptReader>()
+/** What a transcript says about the session itself, as opposed to any one message. */
+data class TranscriptMeta(
+    val model: String? = null,
+    val permissionMode: String? = null,
+    val effort: String? = null,
+    /** Tokens the model read on its latest turn: the size of the conversation it was working from. */
+    val contextTokens: Long? = null,
+) {
+    /** Newer values win; a field the newer one does not know keeps its old value. */
+    fun mergedWith(newer: TranscriptMeta): TranscriptMeta = TranscriptMeta(
+        model = newer.model ?: model,
+        permissionMode = newer.permissionMode ?: permissionMode,
+        effort = newer.effort ?: effort,
+        contextTokens = newer.contextTokens ?: contextTokens,
+    )
+}
+
+data class ParsedLine(val entries: List<TranscriptEntry>, val meta: TranscriptMeta)
+
+private const val TOOL_RESULT_LIMIT = 4000
+private const val DETAIL_LIMIT = 6000
+private const val EDIT_LIMIT = 6000
+private const val SUMMARY_LIMIT = 200
+
+/**
+ * The file changes a tool call describes, for tools that change files: Edit and MultiEdit carry the
+ * before and after text, Write carries only the new content. Shared with the permission prompt,
+ * which shows the same change before it is approved.
+ */
+internal fun fileEditsOf(toolName: String, input: JsonObject): List<FileEdit> {
+    val path = input.stringOrNull("file_path") ?: return emptyList()
+    return when (toolName) {
+        "Edit" -> listOf(fileEditOf(path, input))
+        "MultiEdit" -> (input.get("edits") as? JsonArray)
+            ?.mapNotNull { (it as? JsonObject)?.let { edit -> fileEditOf(path, edit) } }
+            .orEmpty()
+
+        "Write" -> listOf(FileEdit(path, "", input.stringOrNull("content").orEmpty().take(EDIT_LIMIT)))
+        else -> emptyList()
+    }
+}
+
+private fun fileEditOf(path: String, edit: JsonObject): FileEdit = FileEdit(
+    path = path,
+    oldText = edit.stringOrNull("old_string").orEmpty().take(EDIT_LIMIT),
+    newText = edit.stringOrNull("new_string").orEmpty().take(EDIT_LIMIT),
+)
 
 /**
  * Reads a session transcript `.jsonl` into an ordered, human-readable list of
  * [TranscriptEntry] — the conversation as it would appear on screen. Sidechain
  * (subagent) and injected meta lines are skipped.
+ *
+ * A line is parsed on its own by [parseLine], so the same code serves a whole file here and a
+ * file that is still growing in [TranscriptTail].
  */
 class ClaudeTranscriptReader {
 
-    fun read(transcript: Path): List<TranscriptEntry> {
-        val entries = ArrayList<TranscriptEntry>()
-        val file = transcript.toFile()
-        if (!file.isFile) return entries
+    fun read(transcript: Path): List<TranscriptEntry> =
+        TranscriptTail(transcript).poll()?.entries ?: emptyList()
 
-        file.bufferedReader().useLines { lines ->
-            for (rawLine in lines) {
-                val line = rawLine.trim()
-                if (line.isEmpty()) continue
-                val obj = try {
-                    JsonParser.parseString(line).asJsonObject
-                } catch (ignored: Exception) {
-                    continue
-                }
-                val type = obj.str("type") ?: continue
-                if (type != "user" && type != "assistant") continue
-                if (obj.bool("isSidechain") == true) continue
-                if (obj.bool("isMeta") == true) continue
-                val message = obj.obj("message") ?: continue
-                appendMessage(type, message, entries)
-            }
+    fun parseLine(rawLine: String): ParsedLine? {
+        val line = rawLine.trim()
+        if (line.isEmpty()) return null
+        val json = try {
+            JsonParser.parseString(line).asJsonObject
+        } catch (exception: Exception) {
+            return null
         }
-        return entries
+        return when (val type = json.stringOrNull("type")) {
+            "user", "assistant" -> parseMessageLine(type, json)
+            "permission-mode" -> json.stringOrNull("permissionMode")
+                ?.let { ParsedLine(emptyList(), TranscriptMeta(permissionMode = it)) }
+
+            else -> null
+        }
     }
 
-    private fun appendMessage(type: String, message: JsonObject, out: MutableList<TranscriptEntry>) {
+    private fun parseMessageLine(type: String, json: JsonObject): ParsedLine? {
+        if (json.booleanOrNull("isSidechain") == true) return null
+        if (json.booleanOrNull("isMeta") == true) return null
+        val message = json.objectOrNull("message") ?: return null
+
+        val entries = ArrayList<TranscriptEntry>()
+        appendMessage(type, message, json, entries)
+        return ParsedLine(entries, metaOf(type, message, json))
+    }
+
+    private fun metaOf(type: String, message: JsonObject, json: JsonObject): TranscriptMeta {
+        val usage = message.objectOrNull("usage")
+        val contextTokens = usage?.let {
+            it.longOrZero("input_tokens") + it.longOrZero("cache_creation_input_tokens") +
+                it.longOrZero("cache_read_input_tokens")
+        }?.takeIf { it > 0 }
+        return TranscriptMeta(
+            model = message.stringOrNull("model")?.takeIf { type == "assistant" && !it.startsWith("<") },
+            permissionMode = json.stringOrNull("permissionMode"),
+            effort = json.stringOrNull("effort"),
+            contextTokens = contextTokens,
+        )
+    }
+
+    private fun appendMessage(type: String, message: JsonObject, line: JsonObject, out: MutableList<TranscriptEntry>) {
         val roleKind = if (type == "user") EntryKind.USER else EntryKind.ASSISTANT
+        val timestamp = line.stringOrNull("timestamp")?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
         val content = message.get("content") ?: return
 
         if (content.isJsonPrimitive) {
             val text = content.asString.trim()
-            if (text.isNotEmpty() && !isNoise(text)) out.add(TranscriptEntry(roleKind, text))
+            if (text.isNotEmpty() && !isNoise(text)) out.add(TranscriptEntry(roleKind, text, timestampMillis = timestamp))
             return
         }
         if (!content.isJsonArray) return
 
         for (element in content.asJsonArray) {
             val block = element as? JsonObject ?: continue
-            when (block.str("type")) {
-                "text" -> block.str("text")?.trim()
+            when (block.stringOrNull("type")) {
+                "text" -> block.stringOrNull("text")?.trim()
                     ?.takeIf { it.isNotEmpty() && !isNoise(it) }
-                    ?.let { out.add(TranscriptEntry(roleKind, it)) }
+                    ?.let { out.add(TranscriptEntry(roleKind, it, timestampMillis = timestamp)) }
 
-                "thinking" -> block.str("thinking")?.trim()
+                "thinking" -> block.stringOrNull("thinking")?.trim()
                     ?.takeIf { it.isNotEmpty() }
-                    ?.let { out.add(TranscriptEntry(EntryKind.THINKING, it)) }
+                    ?.let {
+                        val thinkingMillis = line.longOrZero("thinkingDurationMs").takeIf { millis -> millis > 0 }
+                        out.add(TranscriptEntry(EntryKind.THINKING, it, timestampMillis = timestamp, thinkingMillis = thinkingMillis))
+                    }
 
-                "tool_use" -> {
-                    val name = block.str("name") ?: "tool"
-                    out.add(TranscriptEntry(EntryKind.TOOL_USE, summarizeToolInput(name, block.get("input")), name))
-                }
+                "tool_use" -> out.add(toolUseEntry(block, timestamp))
 
-                "tool_result" -> {
-                    val text = toolResultText(block)
-                    if (text.isNotEmpty()) out.add(TranscriptEntry(EntryKind.TOOL_RESULT, text.take(4000)))
-                }
+                "tool_result" -> toolResultEntry(block, timestamp)?.let(out::add)
             }
         }
+    }
+
+    private fun toolUseEntry(block: JsonObject, timestamp: Long?): TranscriptEntry {
+        val name = block.stringOrNull("name") ?: "tool"
+        val input = block.get("input") as? JsonObject
+        return TranscriptEntry(
+            kind = EntryKind.TOOL_USE,
+            text = summarizeToolInput(name, input),
+            toolName = name,
+            timestampMillis = timestamp,
+            toolUseId = block.stringOrNull("id"),
+            detail = input?.let { toolDetail(name, it) },
+            edits = input?.let { fileEditsOf(name, it) } ?: emptyList(),
+        )
+    }
+
+    private fun toolResultEntry(block: JsonObject, timestamp: Long?): TranscriptEntry? {
+        val text = toolResultText(block)
+        if (text.isEmpty()) return null
+        return TranscriptEntry(
+            kind = EntryKind.TOOL_RESULT,
+            text = text.take(TOOL_RESULT_LIMIT),
+            truncated = text.length > TOOL_RESULT_LIMIT,
+            timestampMillis = timestamp,
+            toolUseId = block.stringOrNull("tool_use_id"),
+            isError = block.booleanOrNull("is_error") == true,
+        )
     }
 
     private fun isNoise(text: String): Boolean {
@@ -92,17 +199,53 @@ class ClaudeTranscriptReader {
             head.startsWith("Caveat:")
     }
 
-    private fun summarizeToolInput(name: String, input: JsonElement?): String {
-        val obj = input as? JsonObject ?: return name
+    private fun summarizeToolInput(name: String, input: JsonObject?): String {
+        input ?: return name
         val detail = when (name) {
-            "Bash" -> obj.str("command")
-            "Read", "Write", "Edit", "NotebookEdit" -> obj.str("file_path")
-            "Grep" -> obj.str("pattern")
-            "Glob" -> obj.str("pattern")
-            "Task", "Agent" -> obj.str("description")
+            "Bash" -> input.stringOrNull("command")
+            "Read", "Write", "Edit", "MultiEdit", "NotebookEdit" -> input.stringOrNull("file_path")
+            "Grep" -> input.stringOrNull("pattern")
+            "Glob" -> input.stringOrNull("pattern")
+            "Task", "Agent" -> input.stringOrNull("description")
+            "WebFetch" -> input.stringOrNull("url")
+            "WebSearch" -> input.stringOrNull("query")
             else -> null
         }
-        return if (detail.isNullOrBlank()) name else "$name: ${detail.lineSequence().first().take(200)}"
+        return if (detail.isNullOrBlank()) name else "$name: ${detail.lineSequence().first().take(SUMMARY_LIMIT)}"
+    }
+
+    /** The whole input, readable: a full shell command, a prompt, a checklist, or compact JSON. */
+    private fun toolDetail(name: String, input: JsonObject): String? {
+        val detail = when (name) {
+            "Bash" -> input.stringOrNull("command")
+            "Read", "Write", "Edit", "MultiEdit", "NotebookEdit" -> input.stringOrNull("file_path")
+            "Grep" -> listOfNotNull(input.stringOrNull("pattern"), input.stringOrNull("path")?.let { "in $it" })
+                .joinToString(" ")
+
+            "Glob" -> input.stringOrNull("pattern")
+            "Task", "Agent" -> listOfNotNull(input.stringOrNull("description"), input.stringOrNull("prompt"))
+                .joinToString("\n\n")
+
+            "WebFetch" -> input.stringOrNull("url")
+            "WebSearch" -> input.stringOrNull("query")
+            "TodoWrite" -> checklistOf(input.get("todos"))
+            else -> input.takeIf { it.size() > 0 }?.toString()
+        }
+        return detail?.takeIf { it.isNotBlank() }?.take(DETAIL_LIMIT)
+    }
+
+    private fun checklistOf(todos: JsonElement?): String? {
+        if (todos == null || !todos.isJsonArray) return null
+        return todos.asJsonArray.mapNotNull { item ->
+            val todo = item as? JsonObject ?: return@mapNotNull null
+            val content = todo.stringOrNull("content") ?: return@mapNotNull null
+            val marker = when (todo.stringOrNull("status")) {
+                "completed" -> "[x]"
+                "in_progress" -> "[~]"
+                else -> "[ ]"
+            }
+            "$marker $content"
+        }.joinToString("\n").ifBlank { null }
     }
 
     private fun toolResultText(block: JsonObject): String {
@@ -112,25 +255,10 @@ class ClaudeTranscriptReader {
             val builder = StringBuilder()
             for (element in content.asJsonArray) {
                 val part = element as? JsonObject ?: continue
-                if (part.str("type") == "text") part.str("text")?.let { builder.append(it).append('\n') }
+                if (part.stringOrNull("type") == "text") part.stringOrNull("text")?.let { builder.append(it).append('\n') }
             }
             return builder.toString().trim()
         }
         return ""
-    }
-
-    private fun JsonObject.str(key: String): String? {
-        val element = get(key) ?: return null
-        return if (element.isJsonPrimitive && element.asJsonPrimitive.isString) element.asString else null
-    }
-
-    private fun JsonObject.bool(key: String): Boolean? {
-        val element = get(key) ?: return null
-        return if (element.isJsonPrimitive && element.asJsonPrimitive.isBoolean) element.asBoolean else null
-    }
-
-    private fun JsonObject.obj(key: String): JsonObject? {
-        val element = get(key) ?: return null
-        return if (element.isJsonObject) element.asJsonObject else null
     }
 }

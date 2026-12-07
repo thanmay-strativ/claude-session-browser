@@ -19,7 +19,7 @@ class ClaudeSessionFileEditor(
 
     override fun getComponent(): JComponent = view
 
-    override fun getPreferredFocusedComponent(): JComponent = view
+    override fun getPreferredFocusedComponent(): JComponent = view.preferredFocus()
 
     override fun getName(): String = "Claude Session"
 
@@ -37,5 +37,5 @@ class ClaudeSessionFileEditor(
 
     override fun removePropertyChangeListener(listener: PropertyChangeListener) {}
 
-    override fun dispose() {}
+    override fun dispose() = view.dispose()
 }

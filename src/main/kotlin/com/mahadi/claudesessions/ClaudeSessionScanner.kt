@@ -6,28 +6,49 @@ import com.intellij.openapi.diagnostic.logger
 import com.mahadi.claudesessions.model.ClaudeSession
 import java.io.File
 import java.nio.file.Path
+import java.util.concurrent.ConcurrentHashMap
 
 private val LOG = logger<ClaudeSessionScanner>()
+
+/** What reading a transcript end to end yields, kept so an unchanged file is not read again. */
+private class SessionSummary(
+    val modifiedMillis: Long,
+    val sizeBytes: Long,
+    val aiTitle: String?,
+    val firstPrompt: String?,
+    val cwd: String?,
+    val gitBranch: String?,
+    val model: String?,
+    val messageCount: Int,
+)
 
 /**
  * Scans the configured session directory (Claude Code's `~/.claude/projects/` unless
  * pointed elsewhere) and reconstructs one [ClaudeSession] per transcript `.jsonl` file.
  * Parsing is line-by-line and defensive: a malformed line or file is skipped rather than
  * aborting the whole scan.
+ *
+ * The list refreshes every few seconds, and a library of sessions is mostly files that have not
+ * changed since the last scan, so each file's summary is remembered against its modified time and
+ * size and only a file that differs is read again. A custom title is not part of the summary, since
+ * renaming a session does not touch its file.
  */
-class ClaudeSessionScanner {
+class ClaudeSessionScanner(
+    private val projectsRoot: () -> Path = { Path.of(SessionMetadataStore.sessionRoot()) },
+) {
 
-    private val projectsRoot: Path
-        get() = Path.of(SessionMetadataStore.sessionRoot())
+    private val summaries = ConcurrentHashMap<Path, SessionSummary>()
 
     fun scan(): List<ClaudeSession> {
-        val root = projectsRoot.toFile()
+        val root = projectsRoot().toFile()
         if (!root.isDirectory) {
             LOG.info("No Claude projects directory at ${root.path}")
+            summaries.clear()
             return emptyList()
         }
 
         val sessions = ArrayList<ClaudeSession>()
+        val seen = HashSet<Path>()
         val projectDirs = root.listFiles { file -> file.isDirectory } ?: return emptyList()
 
         for (projectDir in projectDirs) {
@@ -36,6 +57,7 @@ class ClaudeSessionScanner {
             } ?: continue
 
             for (transcript in transcripts) {
+                seen.add(transcript.toPath())
                 try {
                     parseSession(projectDir.name, transcript)?.let(sessions::add)
                 } catch (throwable: Throwable) {
@@ -43,11 +65,50 @@ class ClaudeSessionScanner {
                 }
             }
         }
+        summaries.keys.retainAll(seen)
         return sessions
     }
 
     private fun parseSession(encodedDirName: String, transcript: File): ClaudeSession? {
         val sessionId = transcript.nameWithoutExtension
+        val summary = summaryOf(transcript)
+
+        val resolvedCwd = summary.cwd ?: decodeDirName(encodedDirName)
+        val projectName = resolvedCwd.trimEnd('/').substringAfterLast('/')
+            .ifEmpty { encodedDirName }
+
+        val title = SessionMetadataStore.customTitle(sessionId)
+            ?: summary.aiTitle?.takeIf { it.isNotBlank() }
+            ?: summary.firstPrompt?.take(80)
+            ?: "(untitled session)"
+
+        return ClaudeSession(
+            sessionId = sessionId,
+            title = title,
+            firstPrompt = summary.firstPrompt.orEmpty(),
+            projectPath = resolvedCwd,
+            projectName = projectName,
+            encodedDirName = encodedDirName,
+            transcriptPath = transcript.toPath(),
+            lastModifiedMillis = summary.modifiedMillis,
+            messageCount = summary.messageCount,
+            model = summary.model?.let(::shortenModel),
+            gitBranch = summary.gitBranch,
+        )
+    }
+
+    /** Modified time and size are read before the file is, so a write during the read shows up as a change next time. */
+    private fun summaryOf(transcript: File): SessionSummary {
+        val path = transcript.toPath()
+        val modifiedMillis = transcript.lastModified()
+        val sizeBytes = transcript.length()
+        summaries[path]
+            ?.takeIf { it.modifiedMillis == modifiedMillis && it.sizeBytes == sizeBytes }
+            ?.let { return it }
+        return readSummary(transcript, modifiedMillis, sizeBytes).also { summaries[path] = it }
+    }
+
+    private fun readSummary(transcript: File, modifiedMillis: Long, sizeBytes: Long): SessionSummary {
         var aiTitle: String? = null
         var firstPrompt: String? = null
         var cwd: String? = null
@@ -97,28 +158,7 @@ class ClaudeSessionScanner {
             }
         }
 
-        val resolvedCwd = cwd ?: decodeDirName(encodedDirName)
-        val projectName = resolvedCwd.trimEnd('/').substringAfterLast('/')
-            .ifEmpty { encodedDirName }
-
-        val title = SessionMetadataStore.customTitle(sessionId)
-            ?: aiTitle?.takeIf { it.isNotBlank() }
-            ?: firstPrompt?.take(80)
-            ?: "(untitled session)"
-
-        return ClaudeSession(
-            sessionId = sessionId,
-            title = title,
-            firstPrompt = firstPrompt.orEmpty(),
-            projectPath = resolvedCwd,
-            projectName = projectName,
-            encodedDirName = encodedDirName,
-            transcriptPath = transcript.toPath(),
-            lastModifiedMillis = transcript.lastModified(),
-            messageCount = messageCount,
-            model = model?.let(::shortenModel),
-            gitBranch = gitBranch,
-        )
+        return SessionSummary(modifiedMillis, sizeBytes, aiTitle, firstPrompt, cwd, gitBranch, model, messageCount)
     }
 
     private fun extractUserText(message: JsonObject?): String? {

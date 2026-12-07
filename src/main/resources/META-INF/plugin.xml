@@ -9,11 +9,14 @@
         message count and git branch.</p>
 
         <ul>
-            <li><b>Read before you resume</b> — open a session's full conversation as a
-                read-only transcript, then hit <b>Continue session</b> to pick it up in a
-                new integrated Terminal tab (<code>claude --resume &lt;id&gt;</code>).
-                The play button at the start of any row resumes it without opening the
-                transcript.</li>
+            <li><b>Read it, then reply to it</b>: open a session as a live conversation
+                that follows the session as it is written, with tool calls folded into one
+                quiet line each, edits shown as diffs, and a box at the bottom to answer from.
+                Pick the model, effort and permission mode, and approve or deny Claude's tool
+                requests right in the conversation. Start a brand new session in any folder
+                with <b>+ New session</b>. The play button at the start of any row, or
+                <b>Open in Terminal</b>, resumes a session in an integrated Terminal tab
+                (<code>claude --resume &lt;id&gt;</code>) instead.</li>
             <li><b>Search</b> — filter by title, project, git branch or tag instantly (the
                 auto-derived ticket id included), or tick <b>Content</b> to search inside the
                 messages themselves.</li>
@@ -43,6 +46,28 @@
     ]]></description>
 
     <change-notes><![CDATA[
+        <h4>1.3.0</h4>
+        <ul>
+            <li>Reply to a session without leaving the IDE: a box under the conversation, with
+                Enter to send, Shift+Enter for a new line, Esc to stop, and Up for earlier prompts</li>
+            <li>Pick the model, effort and permission mode from the box; see how large the
+                conversation has grown</li>
+            <li>Claude's answer appears as it is written, and its tool requests arrive as
+                Allow / Deny cards in the conversation</li>
+            <li>Start a new session in any folder with "+ New session"</li>
+            <li>The conversation follows the session live, including one running in a terminal;
+                if another window is writing to the same session the box waits instead of
+                mixing the two up</li>
+            <li>A quieter transcript: tool calls and thinking are one line each and open on click,
+                edits show as diffs, every turn ends with how long it took, and a "Jump to latest"
+                button appears when you scroll away</li>
+            <li>Search now highlights the matched text, not just the row</li>
+            <li>Very long sessions resize faster, using about half as many components</li>
+            <li>The list marks a session that was just written to as Active, refreshes every
+                10 seconds, keeps the groups you opened and your selection, and only re-reads
+                the sessions that changed</li>
+            <li>Closing a session tab now stops everything it was doing in the background</li>
+        </ul>
         <h4>1.2.2</h4>
         <ul>
             <li>Team sync no longer stays blocked when the secret scanner flags something
