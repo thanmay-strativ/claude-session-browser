@@ -25,7 +25,7 @@ internal sealed class ChatAttachment(val name: String) {
     class Picture(name: String, val mediaType: String, val bytes: ByteArray, val preview: BufferedImage) : ChatAttachment(name)
 
     /** Any other file or folder. Claude is handed its path and reads it with its own tools. */
-    class FileReference(name: String, val path: String) : ChatAttachment(name)
+    class FileReference(name: String, val path: String, val isFolder: Boolean = false) : ChatAttachment(name)
 }
 
 private const val SEND_SIDE = 1568
@@ -57,7 +57,7 @@ internal object ChatAttachments {
 
     /** A picture file becomes an image attachment; anything else, or a picture Java cannot read, a path reference. */
     fun fromFile(file: File): ChatAttachment {
-        val reference = ChatAttachment.FileReference(file.name, file.absolutePath)
+        val reference = ChatAttachment.FileReference(file.name, file.absolutePath, file.isDirectory)
         if (!file.isFile || file.extension.lowercase() !in PICTURE_EXTENSIONS) return reference
         val image = runCatching { ImageIO.read(file) }.getOrNull() ?: return reference
         return fromImage(image, file.name)

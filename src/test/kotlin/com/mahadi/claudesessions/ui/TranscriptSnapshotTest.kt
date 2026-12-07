@@ -124,6 +124,29 @@ class TranscriptSnapshotTest : BasePlatformTestCase() {
         SnapshotSupport.render(view, 1000, 900, "transcript-shell-and-image")
     }
 
+    fun testAPastedImageShowsAsAChipInTheOpenTranscript() {
+        val lines = listOf("""{"type":"user","uuid":"a1","timestamp":"2026-03-04T09:00:00Z","message":{"role":"user","content":"Hello."}}""")
+        val session = TranscriptFixtures.rawSession(Files.createTempDirectory("transcript-paste"), lines)
+        val view = TranscriptView(project, session)
+        view.setSize(1000, 700)
+        PlatformTestUtil.waitWithEventsDispatching("Transcript did not finish loading", { view.isLoaded }, 120)
+        val bar = TranscriptView::class.java.getDeclaredField("inputBar").apply { isAccessible = true }.get(view) as ChatInputBar
+        val area = bar.inputComponent as javax.swing.JTextArea
+        val clipboard = object : java.awt.datatransfer.Transferable {
+            override fun getTransferDataFlavors() = arrayOf(java.awt.datatransfer.DataFlavor.imageFlavor)
+
+            override fun isDataFlavorSupported(flavor: java.awt.datatransfer.DataFlavor) = flavor == java.awt.datatransfer.DataFlavor.imageFlavor
+
+            override fun getTransferData(flavor: java.awt.datatransfer.DataFlavor): Any = java.awt.image.BufferedImage(251, 107, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        }
+
+        assertTrue(area.transferHandler.importData(javax.swing.TransferHandler.TransferSupport(area, clipboard)))
+        SnapshotSupport.render(view, 1000, 700, "transcript-pasted-image")
+
+        val chip = all(view, AttachmentChip::class.java).single()
+        assertTrue("the chip needs room on screen, got ${chip.width}x${chip.height}", chip.width > 0 && chip.height > 0)
+    }
+
     fun testLiveAndPermissionCards() {
         val input = JsonObject().apply {
             addProperty("file_path", "/work/app/src/Retry.kt")

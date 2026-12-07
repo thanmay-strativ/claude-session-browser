@@ -82,7 +82,10 @@ internal object Ui {
     val ACCENT_WASH = JBColor(0xDCE8FD, 0x2F3E58)
 
     val ink: Color get() = UIUtil.getLabelForeground()
-    val inkMuted: Color get() = UIUtil.getContextHelpForeground()
+    /** The IDE's help-text grey is hard to read on dark panels, so it is lifted a little toward [ink]. */
+    val inkMuted: Color get() = ColorUtil.mix(UIUtil.getContextHelpForeground(), UIUtil.getLabelForeground(), MUTED_LIFT)
+
+    private const val MUTED_LIFT = 0.35
 
     const val RADIUS = 10
     const val BAR_RADIUS = 4

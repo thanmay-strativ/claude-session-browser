@@ -61,6 +61,9 @@ interface ChatListener {
 
     /** A model's context window in tokens, sent with the end of each turn. */
     fun onContextWindow(model: String, tokens: Long) {}
+
+    /** Claude Code's guess at what the person will say next, sent a moment after a turn ends. */
+    fun onPromptSuggestion(text: String) {}
 }
 
 /**
@@ -74,6 +77,7 @@ internal fun chatArguments(sessionId: String, resume: Boolean, options: ChatOpti
     add("-p")
     addAll(listOf("--input-format", "stream-json", "--output-format", "stream-json"))
     addAll(listOf("--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"))
+    addAll(listOf("--prompt-suggestions", "true"))
     addAll(if (resume) listOf("--resume", sessionId) else listOf("--session-id", sessionId))
     options.model?.let { addAll(listOf("--model", it)) }
     options.effort?.let { addAll(listOf("--effort", it)) }
@@ -255,6 +259,7 @@ class ClaudeChatProcess(
             "assistant", "user" -> listener.onBlockCommitted()
             "control_request" -> handleControlRequest(event)
             "rate_limit_event" -> event.objectOrNull("rate_limit_info")?.let(::rateLimitsFrom)?.let(listener::onRateLimits)
+            "prompt_suggestion" -> event.stringOrNull("suggestion")?.takeIf { it.isNotBlank() }?.let(listener::onPromptSuggestion)
             "result" -> {
                 textBuffer.setLength(0)
                 reportContextWindows(event)

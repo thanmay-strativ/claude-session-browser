@@ -4,6 +4,7 @@ import com.intellij.icons.AllIcons
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.diagnostic.logger
+import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.ide.CopyPasteManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.popup.JBPopupFactory
@@ -24,6 +25,7 @@ import com.mahadi.claudesessions.ChatAttachments
 import com.mahadi.claudesessions.ChatListener
 import com.mahadi.claudesessions.ClaudeBinaryLocator
 import com.mahadi.claudesessions.ClaudeChatProcess
+import com.mahadi.claudesessions.ClaudeSessionVirtualFile
 import com.mahadi.claudesessions.ClaudeTranscriptReader
 import com.mahadi.claudesessions.ContextWindows
 import com.mahadi.claudesessions.EntryImage
@@ -38,6 +40,7 @@ import com.mahadi.claudesessions.TranscriptEntry
 import com.mahadi.claudesessions.TranscriptMeta
 import com.mahadi.claudesessions.TranscriptTail
 import com.mahadi.claudesessions.TailUpdate
+import com.mahadi.claudesessions.UsageProbe
 import com.mahadi.claudesessions.model.ClaudeSession
 import java.awt.BorderLayout
 import java.awt.Color
@@ -47,6 +50,7 @@ import java.awt.Rectangle
 import java.awt.datatransfer.StringSelection
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.concurrent.ScheduledFuture
@@ -130,6 +134,7 @@ class TranscriptView(
 
     private var chat: ClaudeChatProcess? = null
     private var turnsInFlight = 0
+    private var stopRequested = false
     private var runningSinceMillis: Long? = null
     private var currentActivity: String? = null
     private val workingTimer = Timer(1000) { refreshRunning() }
@@ -159,6 +164,9 @@ class TranscriptView(
             blockOverridden = true
             inputBar.setBlocked(null)
         }
+
+        override fun openFiles(): List<File> =
+            FileEditorManager.getInstance(project).openFiles.filter { it.isInLocalFileSystem && it !is ClaudeSessionVirtualFile }.map { File(it.path) }
     })
 
     /**
@@ -203,6 +211,11 @@ class TranscriptView(
 
     /** The box to type in, so a tab opened to reply is ready for the first keystroke. */
     fun preferredFocus(): JComponent = inputBar.inputComponent
+
+    /** Fills in the 5h and 7d figures for a tab opened to read, without sending anything. */
+    fun refreshUsage() {
+        UsageProbe.refreshIfStale { onEdt { if (!disposed) inputBar.refreshStatus() } }
+    }
 
     fun dispose() {
         disposed = true
@@ -600,10 +613,12 @@ class TranscriptView(
         addTransient(card)
     }
 
+    /** Every early copy of this message goes, so a send that was interrupted before it was saved cannot leave a twin behind. */
     private fun removePendingPromptMatching(text: String) {
-        val match = pendingPrompts.firstOrNull { it.text == text.trim() } ?: return
-        pendingPrompts.remove(match)
-        removeTransient(match.card)
+        pendingPrompts.filter { it.text == text.trim() }.forEach { match ->
+            pendingPrompts.remove(match)
+            removeTransient(match.card)
+        }
     }
 
     private fun clearPendingPrompts() {
@@ -646,11 +661,10 @@ class TranscriptView(
     private fun sendPrompt(text: String, attachments: List<ChatAttachment>) {
         val process = ensureChat() ?: return
         lastOwnActivityMillis = System.currentTimeMillis()
+        stopRequested = false
         addPendingPrompt(ChatAttachments.promptText(text, attachments), attachments)
-        turnsInFlight++
-        runningSinceMillis = runningSinceMillis ?: System.currentTimeMillis()
+        markRunning()
         currentActivity = null
-        workingTimer.start()
         refreshRunning()
         stickAndScrollToBottom()
         process.send(ChatAttachments.contentOf(text, attachments))
@@ -681,7 +695,14 @@ class TranscriptView(
         }
     }
 
+    private fun markRunning() {
+        turnsInFlight++
+        runningSinceMillis = runningSinceMillis ?: System.currentTimeMillis()
+        workingTimer.start()
+    }
+
     private fun stopTurn() {
+        stopRequested = true
         currentActivity = "Stopping"
         refreshRunning()
         chat?.interrupt()
@@ -710,10 +731,15 @@ class TranscriptView(
 
     private fun finishTurn(failure: String?) {
         lastOwnActivityMillis = System.currentTimeMillis()
-        turnsInFlight = (turnsInFlight - 1).coerceAtLeast(0)
-        if (turnsInFlight == 0) currentActivity = null
+        turnsInFlight = 0
+        currentActivity = null
         clearLive()
-        failure?.let { addNote("Claude reported an error: $it", Ui.BAD) }
+        if (stopRequested) {
+            stopRequested = false
+            clearPendingPrompts()
+        } else {
+            failure?.let { addNote("Claude reported an error: $it", Ui.BAD) }
+        }
         refreshRunning()
         pollNowInBackground()
     }
@@ -764,8 +790,13 @@ class TranscriptView(
         override fun onTextSoFar(text: String) = onEdt { onLiveText(text) }
 
         override fun onStatus(status: String?) = onEdt {
+            if (status != null && turnsInFlight == 0) markRunning()
             currentActivity = status
             refreshRunning()
+        }
+
+        override fun onPromptSuggestion(text: String) = onEdt {
+            if (turnsInFlight == 0) inputBar.setSuggestion(text)
         }
 
         override fun onBlockCommitted() = pollNowInBackground()

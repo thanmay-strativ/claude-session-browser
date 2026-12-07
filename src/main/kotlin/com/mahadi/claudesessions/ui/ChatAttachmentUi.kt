@@ -1,6 +1,7 @@
 package com.mahadi.claudesessions.ui
 
 import com.intellij.icons.AllIcons
+import com.intellij.openapi.diagnostic.logger
 import com.intellij.util.ui.ImageUtil
 import com.intellij.util.ui.JBFont
 import com.intellij.util.ui.JBUI
@@ -28,13 +29,65 @@ import kotlin.math.max
 
 private const val PASTED_IMAGE_NAME = "Pasted image"
 
+private val LOG = logger<AttachmentTransferHandler>()
+
+/**
+ * What the clipboard or a drop holds that belongs in the tray: files, or a copied image.
+ *
+ * A copied image only counts when it has no text beside it, or only its own address or file name,
+ * which is what a browser adds. Any other text means the text was meant: copying from a
+ * spreadsheet puts a picture of the cells and their contents on the clipboard together.
+ */
+internal object ClipboardAttachments {
+
+    private val IMAGE_REFERENCE = Regex("""(?i)(https?://|file:/)\S+|[^\n]+\.(png|jpe?g|gif|bmp|tiff?|webp|heic)""")
+
+    fun carriesAttachment(transferable: Transferable): Boolean =
+        transferable.isDataFlavorSupported(DataFlavor.javaFileListFlavor) || carriesImage(transferable)
+
+    /** The attachments to add, or null when this is an ordinary paste of text. */
+    fun attachmentsIn(transferable: Transferable): List<ChatAttachment>? {
+        val offered = transferable.transferDataFlavors.map { it.mimeType.substringBefore(';') }
+        if (transferable.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) {
+            val files = read(transferable, DataFlavor.javaFileListFlavor, offered) as? List<*>
+            val found = files?.filterIsInstance<File>().orEmpty()
+            if (found.isNotEmpty()) {
+                LOG.info("Reply box took ${found.size} file(s) from the clipboard or a drop (offered: $offered)")
+                return found.map(ChatAttachments::fromFile)
+            }
+        }
+        if (carriesImage(transferable)) {
+            val image = read(transferable, DataFlavor.imageFlavor, offered) as? Image ?: return null
+            LOG.info("Reply box took a copied image of ${image.getWidth(null)}x${image.getHeight(null)} (offered: $offered)")
+            return listOf(ChatAttachments.fromImage(ImageUtil.toBufferedImage(image), PASTED_IMAGE_NAME))
+        }
+        if (transferable.isDataFlavorSupported(DataFlavor.imageFlavor)) {
+            LOG.info("Reply box pasted the text and left the copied image, because text came with it (offered: $offered)")
+        }
+        return null
+    }
+
+    private fun carriesImage(transferable: Transferable): Boolean {
+        if (!transferable.isDataFlavorSupported(DataFlavor.imageFlavor)) return false
+        if (!transferable.isDataFlavorSupported(DataFlavor.stringFlavor)) return true
+        val text = (read(transferable, DataFlavor.stringFlavor, emptyList()) as? String)?.trim().orEmpty()
+        return text.isEmpty() || IMAGE_REFERENCE.matches(text)
+    }
+
+    private fun read(transferable: Transferable, flavor: DataFlavor, offered: List<String>): Any? =
+        try {
+            transferable.getTransferData(flavor)
+        } catch (exception: Exception) {
+            LOG.warn("Could not read ${flavor.mimeType.substringBefore(';')} from the clipboard (offered: $offered)", exception)
+            null
+        }
+}
+
 /**
  * Lets the box take what text fields refuse: a copied image, or files dragged in from the Finder.
  *
  * Plain text still goes the way it always did, through [fallback], which is the text area's own
- * handler, so copy, cut, paste and dragging a selection keep working. A copied image only counts as
- * an attachment when there is no text beside it, because copying from a page or a spreadsheet puts
- * both on the clipboard and the text is what was meant.
+ * handler, so copy, cut, paste and dragging a selection keep working.
  */
 internal class AttachmentTransferHandler(
     private val fallback: TransferHandler?,
@@ -44,12 +97,15 @@ internal class AttachmentTransferHandler(
 
     override fun canImport(support: TransferSupport): Boolean {
         if (!isAccepting()) return false
-        return carriesAttachment(support.transferable) || fallback?.canImport(support) == true
+        return ClipboardAttachments.carriesAttachment(support.transferable) || fallback?.canImport(support) == true
     }
 
     override fun importData(support: TransferSupport): Boolean {
-        if (!isAccepting()) return false
-        val found = attachmentsIn(support.transferable)
+        if (!isAccepting()) {
+            LOG.info("Reply box refused a paste or drop because it is waiting on another window")
+            return false
+        }
+        val found = ClipboardAttachments.attachmentsIn(support.transferable)
         if (found != null) return onAttach(found)
         return fallback?.importData(support) == true
     }
@@ -62,25 +118,6 @@ internal class AttachmentTransferHandler(
 
     override fun exportAsDrag(component: JComponent, event: java.awt.event.InputEvent, action: Int) {
         fallback?.exportAsDrag(component, event, action)
-    }
-
-    private fun carriesAttachment(transferable: Transferable): Boolean =
-        transferable.isDataFlavorSupported(DataFlavor.javaFileListFlavor) || carriesBareImage(transferable)
-
-    private fun carriesBareImage(transferable: Transferable): Boolean =
-        transferable.isDataFlavorSupported(DataFlavor.imageFlavor) && !transferable.isDataFlavorSupported(DataFlavor.stringFlavor)
-
-    private fun attachmentsIn(transferable: Transferable): List<ChatAttachment>? {
-        if (transferable.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) {
-            val files = runCatching { transferable.getTransferData(DataFlavor.javaFileListFlavor) as? List<*> }.getOrNull()
-                ?.filterIsInstance<File>()
-            if (!files.isNullOrEmpty()) return files.map(ChatAttachments::fromFile)
-        }
-        if (carriesBareImage(transferable)) {
-            val image = runCatching { transferable.getTransferData(DataFlavor.imageFlavor) as? Image }.getOrNull() ?: return null
-            return listOf(ChatAttachments.fromImage(ImageUtil.toBufferedImage(image), PASTED_IMAGE_NAME))
-        }
-        return null
     }
 }
 
@@ -210,7 +247,8 @@ internal class AttachmentChip(
     private fun paintThumbnail(canvas: java.awt.Graphics2D, left: Int, top: Int) {
         val picture = attachment as? ChatAttachment.Picture
         if (picture == null) {
-            AllIcons.FileTypes.Any_type.paintIcon(this, canvas, left + (thumbnail - AllIcons.FileTypes.Any_type.iconWidth) / 2, top + (thumbnail - AllIcons.FileTypes.Any_type.iconHeight) / 2)
+            val icon = if ((attachment as? ChatAttachment.FileReference)?.isFolder == true) AllIcons.Nodes.Folder else AllIcons.FileTypes.Any_type
+            icon.paintIcon(this, canvas, left + (thumbnail - icon.iconWidth) / 2, top + (thumbnail - icon.iconHeight) / 2)
             return
         }
         val clip = canvas.clip

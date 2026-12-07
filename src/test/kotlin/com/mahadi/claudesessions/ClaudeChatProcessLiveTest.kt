@@ -16,7 +16,8 @@ import java.util.concurrent.atomic.AtomicReference
  * seen by the model and stored where the reader looks for it, and that the figures for the line
  * under the box (context window, usage limits) really arrive.
  *
- * Off unless `CLAUDE_LIVE_TEST=1`, because it spends a few tokens on the signed-in account:
+ * Off unless `CLAUDE_LIVE_TEST=1`, because it spends a few tokens on the signed-in account (the usage
+ * check spends none):
  * `CLAUDE_LIVE_TEST=1 ./gradlew test --tests '*ClaudeChatProcessLiveTest'`.
  */
 class ClaudeChatProcessLiveTest : BasePlatformTestCase() {
@@ -107,6 +108,21 @@ class ClaudeChatProcessLiveTest : BasePlatformTestCase() {
             removeWhatTheRunLeftBehind(session.transcriptPath.parent)
             runCatching { Files.deleteIfExists(workingDirectory) }
         }
+    }
+
+    fun testTheLimitsCanBeReadWithoutSendingAMessage() {
+        if (System.getenv("CLAUDE_LIVE_TEST") != "1") return
+
+        val limits = UsageProbe.readLimits()
+
+        assertNotNull("claude /usage should give the 5h and 7d limits for a subscription login", limits)
+        val windows = listOfNotNull(limits?.fiveHour, limits?.sevenDay)
+        assertEquals("both windows are expected, got $limits", 2, windows.size)
+        windows.forEach { window ->
+            assertTrue("a used fraction is between 0 and 1, got ${window.usedFraction}", window.usedFraction in 0.0..1.0)
+            assertTrue("a reset time should be ahead of now, got ${window.resetsAtSeconds}", window.resetsAtSeconds > System.currentTimeMillis() / 1000)
+        }
+        println("LIVE usage probe: $limits")
     }
 
     /** Claude Code also makes an empty `memory` folder; only a folder this run named is ever removed. */

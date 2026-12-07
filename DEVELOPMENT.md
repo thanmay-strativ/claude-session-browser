@@ -55,14 +55,17 @@ src/main/kotlin/com/mahadi/claudesessions/
   ui/StatsView.kt                 664  stats dialog + all chart components
   ui/SessionSettingsDialog.kt     349  environment (account) editor
   ui/DesignSystem.kt              854  validated palette, Card, Chip, ActionChip, OverflowRowLayout, StatTile, bar primitives
-  ui/TranscriptView.kt            942  the conversation tab: header, search, follows the file, drives the chat process
+  ui/TranscriptView.kt            973  the conversation tab: header, search, follows the file, drives the chat process
   ui/TranscriptRows.kt            821  every row: message cards (with image thumbnails), one-line tool rows, diffs, permission card
-  ui/ChatInputBar.kt              750  reply box, send/stop and attach buttons, model/effort/mode pickers, the status line under it, jump-to-latest pill
-  ui/ChatAttachmentUi.kt          241  paste/drop handler, wrapping tray layout, attachment chip
+  ui/ChatInputBar.kt              861  reply box, send/stop and paperclip buttons, the Cmd+V action, the suggested next prompt, model/effort/mode pickers, the status line under it, jump-to-latest pill
+  ui/ChatAttachmentUi.kt          279  what a clipboard/drop holds (`ClipboardAttachments`), paste/drop handler, wrapping tray layout, attachment chip
+  ui/ContextPickerUi.kt           454  the Context popup the paperclip opens: search box, Files/Folders lists, Global, Add All Open Files
+  ProjectFiles.kt                 113  the session folder's files and folders (git's own list, or a walk) and the search over them
   ChatAttachments.kt              151  pasted and picked images/files -> content blocks; shrinking; previews from a transcript
-  ChatStatus.kt                    96  wording of the status line, rate-limit cache, remembered context windows
+  ChatStatus.kt                   156  wording of the status line, rate-limit cache, `/usage` text reader, remembered context windows
+  UsageProbe.kt                    66  runs `claude -p /usage` (no tokens) so 5h and 7d show before the first reply
   ModelNames.kt                    47  claude-sonnet-5-5 -> "Sonnet 5.5", the models the picker offers
-  ui/TranscriptText.kt            248  wrapped prose and code panes
+  ui/TranscriptText.kt            261  wrapped prose and code panes
   ui/Markdown.kt                  248  Markdown subset to blocks and HTML
   ui/Motion.kt                     48  the few animations, in one place, switchable off for tests
   McpRuntime.kt                   319  extract/install/upgrade the Python server, launchd agent
@@ -70,7 +73,7 @@ src/main/kotlin/com/mahadi/claudesessions/
   UsageStatsService.kt            189  per-account usage from transcripts (14-day window)
   SessionResumer.kt               182  opens claude --resume in a terminal tab
   ClaudeSessionScanner.kt         190  transcript -> ClaudeSession list, remembers files that did not change
-  ClaudeChatProcess.kt            319  the headless claude process behind the reply box
+  ClaudeChatProcess.kt            324  the headless claude process behind the reply box
   TranscriptTail.kt                78  follows a growing transcript, parsing only whole new lines
   NewSession.kt                    40  a session id and transcript path before the file exists
   ClaudeTranscriptReader.kt       344  one transcript line -> TranscriptEntry list (+ model, mode, context size)
@@ -156,8 +159,43 @@ so a session running in a terminal appears here as it happens.
   default" passes no flag). The model picker passes an explicit id such as `claude-sonnet-5-5`, so
   the label and what runs cannot disagree; the list is in `ModelNames.CHOICES` and needs a row when a
   model ships. A saved `opus`/`sonnet`/`haiku` from 1.3.0 is migrated to the listed model.
+- **Suggested next prompt.** The chat process starts with `--prompt-suggestions true`; a few seconds
+  after a turn's `result`, Claude Code sends `{"type":"prompt_suggestion","suggestion":"..."}` (checked
+  against 2.1.337: nothing arrives after a one-message chat, and only that one line follows the last
+  `result`, no stream events, so it cannot be mistaken for a new turn). `ChatListener.onPromptSuggestion`
+  hands it to `ChatInputBar.setSuggestion`, which shows it as the empty box's grey placeholder with a
+  `Tab` hint. Tab or the Right arrow (no modifiers) fills the box with it; typing, sending, a new turn
+  starting, or the box being blocked hides it for good. It costs one small extra model call per turn,
+  as in Claude Code itself, and only shows for turns this tab ran, since a session driven in a
+  terminal never sends its suggestions here.
+- **When a turn is running.** `turnsInFlight` is set by a send and set back to zero by a `result`. It is
+  not a count of messages: a message sent while a tool runs is merged into that turn and gets no
+  `result` of its own (checked with the CLI: two sends, one `result`), so counting sends left the box
+  on "working" with a Stop button long after Claude had finished. A queued turn that starts after a
+  `result` announces itself with its first status event, which marks the box as running again. Stop
+  sets `stopRequested`: the `result` that follows it (`error_during_execution`) is not shown as an
+  error, and early copies of sent messages that were never saved are dropped. A saved message
+  removes every early copy with the same text, not just one.
+- **Text colour in code panes.** `CodeText` is a styled document, which paints any run without a colour
+  of its own in black whatever the pane's foreground says (invisible in the dark theme, where tool
+  output and commands were black on dark grey). The pane's colour is set on the document's default
+  style, which every run without its own colour falls back to; highlighted tokens keep theirs.
+  `Ui.inkMuted` is the IDE's help-text grey lifted 35% toward the normal text colour, for the same
+  reason. The test environment cannot switch to the dark theme, so `CodeTextColourTest` checks the
+  default style and the painted pixels with the muted colour instead.
+- **The paperclip and the Context picker.** The paperclip (`ContextButton`, painted) opens
+  `ContextPicker`, a component popup above it. Typing searches the session's files and folders
+  (`ProjectFiles.search`: every word must be in the path, a name that starts with the first word
+  first, shorter paths first, at most 100 shown); **Files** and **Folders** browse one kind, Backspace
+  on an empty search goes back; **Global Files and Folders** opens the IDE file chooser in the project
+  folder; **Add All Open Files** asks the listener (`openFiles()`, the editor's local files without
+  the session tab). The list is read once per opening, off the UI thread, with `git ls-files
+  --cached --others --exclude-standard` (so ignored folders such as `build` stay out), or a walk
+  that skips `.git`, `node_modules`, `build` and the like when there is no git. A folder is attached
+  as an `@/abs/folder` reference (`FileReference.isFolder`, its chip shows a folder), the same file twice
+  stays one chip. Nothing in the picker animates: it is driven from the keyboard.
 - **Attachments.** `AttachmentTransferHandler` wraps the text area's own handler: a copied image
-  (only when no text is on the clipboard too) or a file list becomes an attachment, anything else
+  (see the limitation below for when text beside it counts) or a file list becomes an attachment, anything else
   pastes as before. The same handler on the surface accepts drops. Images are scaled to 1568px on the
   long side and sent as `{"type":"image","source":{"type":"base64",...}}` blocks followed by a text
   block (JPEG when the PNG would be over 3.5 MB; the API limit is 5 MB). Other files are sent as
@@ -168,7 +206,11 @@ so a session running in a terminal appears here as it happens.
   the last turn's usage in the transcript, the window is `result.modelUsage[model].contextWindow`
   (remembered per model, so it shows before the first reply of a session); 5h and 7d come from
   `rate_limit_event.rate_limit_info.unifiedWindows` (fraction used and reset time), which Claude
-  Code only sends while answering, so the last report is kept in settings and a window whose reset
+  Code only sends while answering. For a tab opened to read, `UsageProbe` runs `claude -p /usage
+  --no-session-persistence` (same binary and `CLAUDE_CONFIG_DIR` as the chat, no model call, no
+  tokens) and `UsageText` reads its two lines (`Current session: 49% used · resets Dec 7 at 2:10pm
+  (Asia/Dhaka)`); at most once per ten minutes, started from `ClaudeSessionFileEditor` so the
+  headless tests never launch it. The last report is kept in settings and a window whose reset
   time has passed is hidden; tool calls are the `tool_use` blocks in the transcript; "up" is time
   since the first entry. Warning colour from 50%, danger from 80%, as in the terminal. The 5h/7d
   figures exist only for subscription logins. The line drops its last items first when narrow.
@@ -689,11 +731,26 @@ the most-revisited single file appeared in 57 sessions.
   in plain text, and the card says so.
 - **Replying needs the session's folder.** If the original working directory is gone, `claude
   --resume` cannot find the session from the fallback directory and the note shows its error.
-- **Pasting an image is tested with Swing's own transfer API, not with a real clipboard in a real
-  IDE.** A copied image arrives as `DataFlavor.imageFlavor` there; if some IDE build routes ⌘V
-  around the text area's `TransferHandler`, the paste would fall through to the text path.
-- **The usage figures cannot be had before the first reply.** Claude Code sends them with an
-  answer, not at start-up, so a brand new install shows none until the first message.
+- **Pasting an image is proved with Swing's own paste on a real clipboard, not by pressing ⌘V in a
+  real IDE.** The box also registers the IDE's Paste shortcut as its own action
+  (`installPasteShortcut`, a component-bound `DumbAwareAction`), which the IDE runs before Swing sees
+  the key; it reads `CopyPasteManager`, attaches an image or files, and otherwise calls
+  `JTextArea.paste()`. Each press writes `Paste pressed in the reply box (clipboard offers ...)` to
+  `idea.log`, so a press that reaches nothing is visible as the absence of that line.
+  `testPastingTheImageOnTheRealClipboard` (opt-in: copy an image, then
+  `CLAUDE_CLIPBOARD_TEST=1 JAVA_TOOL_OPTIONS=-Djava.awt.headless=false ./gradlew test --tests
+  '*RealClipboard*'`) runs `JTextArea.paste()` against the machine's clipboard on the JBR. The IDE
+  skips a disabled action and passes the key on, and `$Paste` is disabled for a plain text area
+  (`BasicUiDataRule` only supplies a `PasteProvider` when an `Editor` is in the context), so ⌘V
+  should reach the text area's `TransferHandler`. Every paste that carries an image or files writes
+  one line to `idea.log` (`Reply box took ...` or `... pasted the text and left the copied image`),
+  and a clipboard read that fails is logged as a warning, so a paste that does nothing can be traced.
+  A copied image counts when no text came with it, or only its own address or file name (what a
+  browser adds); other text means the text was meant (a spreadsheet puts both).
+- **The usage figures depend on the wording of `claude /usage`.** It is prose for people, not
+  JSON, so `UsageText` reads two known lines and shows nothing when they change; the 5h and 7d
+  chips then appear only after a reply (the `rate_limit_event` path is unaffected). The opt-in live
+  test `testTheLimitsCanBeReadWithoutSendingAMessage` catches a format change.
 - **Motion ignores the OS "reduce motion" setting.** The few animations (input growth, the Jump
   pill, the send button press) are all under 150ms and can be disabled with `Motion.enabled`.
 - **The panel's own changes (Active marker, New session menu, refresh keeping its view) are covered

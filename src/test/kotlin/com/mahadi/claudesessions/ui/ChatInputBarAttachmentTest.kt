@@ -1,8 +1,14 @@
 package com.mahadi.claudesessions.ui
 
+import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.actionSystem.IdeActions
+import com.intellij.openapi.actionSystem.ex.ActionUtil
+import com.intellij.openapi.ide.CopyPasteManager
+import com.intellij.testFramework.TestActionEvent
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.mahadi.claudesessions.ChatAttachment
 import com.mahadi.claudesessions.ChatAttachments
+import org.junit.Assume
 import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.Transferable
 import java.awt.datatransfer.UnsupportedFlavorException
@@ -121,6 +127,19 @@ class ChatInputBarAttachmentTest : BasePlatformTestCase() {
         assertTrue("the picture of a cell is not what was meant", sent.single().attachments.isEmpty())
     }
 
+    fun testAnImageWithOnlyItsOwnAddressBesideItIsStillAnImage() {
+        listOf("https://example.com/cat.png", "cat.png", "Screenshot 2026-12-07 at 14.02.03.png", "  ", "").forEach { beside ->
+            sent.clear()
+            val bar = newBar()
+
+            assertTrue(paste(bar, Clipboard(mapOf(DataFlavor.imageFlavor to image(), DataFlavor.stringFlavor to beside))))
+            pressEnter(bar)
+
+            assertEquals("text beside the image was <$beside>", 1, sent.single().attachments.size)
+            assertEquals("", areaOf(bar).text)
+        }
+    }
+
     fun testPlainTextStillPastesAsText() {
         val bar = newBar()
 
@@ -143,6 +162,60 @@ class ChatInputBarAttachmentTest : BasePlatformTestCase() {
         assertEquals(notes.absolutePath, (attachments[1] as ChatAttachment.FileReference).path)
     }
 
+    fun testADroppedFolderIsAttachedAsAFolderReference() {
+        val folder = Files.createTempDirectory("drop-folder").toFile()
+        val bar = newBar()
+
+        assertTrue(paste(bar, Clipboard(mapOf(DataFlavor.javaFileListFlavor to listOf(folder)))))
+        pressEnter(bar)
+
+        val reference = sent.single().attachments.single() as ChatAttachment.FileReference
+        assertTrue(reference.isFolder)
+        assertEquals(folder.absolutePath, reference.path)
+        assertEquals("@${folder.absolutePath}", ChatAttachments.promptText("", listOf(reference)))
+    }
+
+    fun testTheSameFileAddedTwiceStaysOneChip() {
+        val notes = Files.createTempDirectory("drop-twice").resolve("notes.txt").toFile().also { it.writeText("hello") }
+        val bar = newBar()
+
+        paste(bar, Clipboard(mapOf(DataFlavor.javaFileListFlavor to listOf(notes))))
+        paste(bar, Clipboard(mapOf(DataFlavor.javaFileListFlavor to listOf(notes))))
+        pressEnter(bar)
+
+        assertEquals(1, sent.single().attachments.size)
+    }
+
+    fun testCommandVIsRegisteredOnTheBoxSoTheIdeCannotSwallowIt() {
+        val bar = newBar()
+        val pasteKeys = ActionManager.getInstance()
+            .getAction(IdeActions.ACTION_PASTE).shortcutSet.shortcuts.toSet()
+
+        val registered = ActionUtil.getActions(areaOf(bar))
+
+        assertTrue("the box should carry its own paste action", registered.any { action -> action.shortcutSet.shortcuts.toSet() == pasteKeys })
+    }
+
+    fun testPressingPasteTakesTheCopiedImageFromTheIdeClipboard() {
+        val manager = CopyPasteManager.getInstance()
+        manager.setContents(Clipboard(mapOf(DataFlavor.imageFlavor to image())))
+        assumeCopiedImageIsReadable(manager)
+        val bar = newBar()
+        val pasteKeys = ActionManager.getInstance()
+            .getAction(IdeActions.ACTION_PASTE).shortcutSet.shortcuts.toSet()
+        val action = ActionUtil.getActions(areaOf(bar)).first { it.shortcutSet.shortcuts.toSet() == pasteKeys }
+
+        action.actionPerformed(TestActionEvent.createTestEvent(action))
+        pressEnter(bar)
+
+        assertTrue(sent.single().attachments.single() is ChatAttachment.Picture)
+    }
+
+    private fun assumeCopiedImageIsReadable(manager: CopyPasteManager) {
+        val contents = manager.contents
+        Assume.assumeTrue("this machine's clipboard cannot hold the test image", contents != null && contents.isDataFlavorSupported(DataFlavor.imageFlavor))
+    }
+
     fun testNothingIsAcceptedWhileAnotherWindowHasTheSession() {
         val bar = newBar()
         bar.setBlocked("Active in another window.")
@@ -160,6 +233,26 @@ class ChatInputBarAttachmentTest : BasePlatformTestCase() {
         pressEnter(bar)
 
         assertEquals(ChatAttachments.MAX_ATTACHMENTS, sent.single().attachments.size)
+    }
+
+    /**
+     * Pastes whatever image is on the machine's real clipboard through Swing's own paste, which no
+     * fake clipboard can prove. Needs a screen and an image copied first, so it only runs on request:
+     * `CLAUDE_CLIPBOARD_TEST=1 JAVA_TOOL_OPTIONS=-Djava.awt.headless=false ./gradlew test --tests '*RealClipboard*'`.
+     */
+    fun testPastingTheImageOnTheRealClipboard() {
+        if (System.getenv("CLAUDE_CLIPBOARD_TEST") != "1") return
+        val clipboard = java.awt.Toolkit.getDefaultToolkit().systemClipboard.getContents(null)
+        println("REAL CLIPBOARD flavors: " + clipboard.transferDataFlavors.map { it.mimeType.substringBefore(';') })
+        val bar = newBar()
+
+        areaOf(bar).paste()
+        pressEnter(bar)
+
+        val picture = sent.single().attachments.single() as ChatAttachment.Picture
+        val decoded = ImageIO.read(picture.bytes.inputStream())
+        println("REAL CLIPBOARD attached: ${picture.mediaType} ${picture.bytes.size} bytes, ${decoded.width}x${decoded.height}")
+        assertTrue("the pasted picture should not be empty", picture.bytes.size > 100)
     }
 
     fun testAttachmentSnapshots() {
@@ -180,5 +273,14 @@ class ChatInputBarAttachmentTest : BasePlatformTestCase() {
 
         SnapshotSupport.render(javax.swing.JPanel(java.awt.BorderLayout()).apply { add(bar, java.awt.BorderLayout.SOUTH) }, 900, 220, "input-attachments")
         SnapshotSupport.render(javax.swing.JPanel(java.awt.BorderLayout()).apply { add(bar, java.awt.BorderLayout.SOUTH) }, 300, 260, "input-attachments-narrow")
+    }
+
+    fun testAFolderChipAndThePaperclipSnapshot() {
+        val folder = Files.createTempDirectory("snapshot-folder").resolve("src").toFile().also { it.mkdirs() }
+        val bar = newBar()
+        paste(bar, Clipboard(mapOf(DataFlavor.javaFileListFlavor to listOf(folder))))
+        areaOf(bar).text = "Look through this folder."
+
+        SnapshotSupport.render(javax.swing.JPanel(java.awt.BorderLayout()).apply { add(bar, java.awt.BorderLayout.SOUTH) }, 700, 180, "input-folder-chip")
     }
 }

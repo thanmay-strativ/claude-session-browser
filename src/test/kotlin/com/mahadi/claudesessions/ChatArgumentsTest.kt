@@ -22,6 +22,7 @@ class ChatArgumentsTest {
     fun `permission questions are always routed to us and options are only passed when chosen`() {
         val defaults = chatArguments("abc", resume = true, options = ChatOptions())
         assertTrue(defaults.containsAll(listOf("--permission-prompt-tool", "stdio", "--verbose", "--include-partial-messages")))
+        assertEquals("true", defaults[defaults.indexOf("--prompt-suggestions") + 1])
         assertFalse(defaults.contains("--model"))
         assertFalse(defaults.contains("--permission-mode"))
 

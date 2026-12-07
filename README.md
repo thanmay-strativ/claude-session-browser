@@ -34,8 +34,12 @@ builds 242–299.\* (so it loads in PyCharm 2026.2, Community and Professional).
 - The tab **follows the session live**, including one that is running in a terminal.
 - **Reply from the box at the bottom**: Enter sends, Shift+Enter is a new line, Esc stops,
   Up recalls an earlier prompt. Choose the model (shown with its version, like Sonnet 5.5), effort
-  and permission mode beside it. **Paste an image** (⌘V), drop files on the box, or use the **+**
-  button to attach files; they wait above the text as small chips until you send. A line under the
+  and permission mode beside it. **Paste an image** (⌘V), drop files on the box, or click the **paperclip**
+  to open the **Context** picker: type to search the session's project files and folders, browse
+  **Files** or **Folders**, pick **Global Files and Folders** for anything else on your disk, or
+  **Add All Open Files** for what is open in the editor. What you add waits above the text as small
+  chips (a folder gets a folder chip) until you send. After each reply Claude Code's guess at your
+  next message shows as grey text in the empty box: **Tab** (or the Right arrow) takes it. A line under the
   box shows how full the conversation is, your 5-hour and 7-day usage, tool calls, session age and
   the folder. A command you ran yourself with `!` shows as a Bash row, not as something you said. Claude's
   answer streams in, and when it wants to run a tool you get an **Allow / Deny** card in the

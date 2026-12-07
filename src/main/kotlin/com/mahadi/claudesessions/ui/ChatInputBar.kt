@@ -1,9 +1,16 @@
 package com.mahadi.claudesessions.ui
 
+import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.actionSystem.IdeActions
+import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.fileChooser.FileChooser
-import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory
+import com.intellij.openapi.fileChooser.FileChooserDescriptor
+import com.intellij.openapi.ide.CopyPasteManager
+import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.ui.popup.JBPopupFactory
+import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.ui.ColorUtil
+import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.awt.RelativePoint
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBPanel
@@ -29,6 +36,9 @@ import java.awt.Cursor
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.Graphics
+import java.awt.geom.AffineTransform
+import java.awt.geom.Arc2D
+import java.awt.geom.Path2D
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
 import java.awt.event.FocusAdapter
@@ -45,7 +55,9 @@ import javax.swing.border.Border
 import javax.swing.event.DocumentEvent
 import javax.swing.plaf.TextUI
 import javax.swing.text.View
+import kotlin.math.atan2
 import kotlin.math.ceil
+import kotlin.math.hypot
 import kotlin.math.max
 
 private const val MAX_VISIBLE_LINES = 10
@@ -55,6 +67,7 @@ private const val BUTTON_DIAMETER = 28
 private const val STATUS_REFRESH_MILLIS = 60_000
 private const val WARN_PERCENT = 50
 private const val DANGER_PERCENT = 80
+private const val ASK_PLACEHOLDER = "Ask Claude to continue…"
 
 private val EFFORTS: List<Pair<String?, String>> = listOf(
     null to "Session default",
@@ -75,6 +88,8 @@ private val MODES: List<Pair<String?, String>> = listOf(
     "dontAsk" to "Don't ask",
 )
 
+private val LOG = logger<ChatInputBar>()
+
 /** One figure in the line under the box: its text, a warning colour when it needs one, and what it means. */
 private data class StatusItem(val text: String, val tone: Color?, val tooltip: String)
 
@@ -84,8 +99,8 @@ private data class StatusItem(val text: String, val tone: Color?, val tooltip: S
  *
  * Enter sends and Shift+Enter starts a new line, because that is what the terminal does and what
  * most chat boxes do. While Claude is working the box stays usable: a message sent then waits its
- * turn, and Esc stops the one in progress. Images pasted or dropped on the box, and files picked
- * with the plus button, wait above the text as small chips until the message is sent.
+ * turn, and Esc stops the one in progress. Images pasted or dropped on the box, and files and folders
+ * picked with the paperclip, wait above the text as small chips until the message is sent.
  */
 internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputBar>(BorderLayout()) {
 
@@ -95,6 +110,9 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
         fun onStop()
 
         fun onOverrideBlock()
+
+        /** The files open in the editor right now, for the picker's Add All Open Files. */
+        fun openFiles(): List<File> = emptyList()
     }
 
     private var modelChoice: String? = ModelNames.migrated(SessionSettings.chatOption("model"))
@@ -110,6 +128,7 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
 
     private var running = false
     private var blockedReason: String? = null
+    private var suggestion: String? = null
     private var history: List<String> = emptyList()
     private var historyIndex = -1
     private var draftBeforeHistory = ""
@@ -121,7 +140,7 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
         wrapStyleWord = true
         isOpaque = false
         border = JBUI.Borders.empty(9, 6, 9, 4)
-        emptyText.text = "Ask Claude to continue…"
+        emptyText.text = ASK_PLACEHOLDER
     }
 
     private val scrollPane = JBScrollPane(textArea).apply {
@@ -134,7 +153,7 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
     }
 
     private val sendButton = SendButton { submit() }
-    private val attachButton = AttachButton { chooseFiles() }
+    private val contextButton = ContextButton { showContextPicker() }
     private val attachmentTray = JBPanel<JBPanel<*>>(WrapRowLayout(JBUI.scale(6))).apply {
         isOpaque = false
         border = JBUI.Borders.empty(8, 8, 0, 8)
@@ -166,7 +185,7 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
 
         val surface = InputSurface(textArea).apply {
             add(attachmentTray, BorderLayout.NORTH)
-            add(bottomAligned(attachButton, JBUI.Borders.empty(0, 6, 6, 0)), BorderLayout.WEST)
+            add(bottomAligned(contextButton, JBUI.Borders.empty(0, 6, 6, 0)), BorderLayout.WEST)
             add(scrollPane, BorderLayout.CENTER)
             add(bottomAligned(sendButton, JBUI.Borders.empty(0, 0, 6, 6)), BorderLayout.EAST)
         }
@@ -201,6 +220,7 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
 
         installKeys()
         installAttachmentTransfer(surface)
+        installPasteShortcut()
         textArea.document.addDocumentListener(object : com.intellij.ui.DocumentAdapter() {
             override fun textChanged(event: DocumentEvent) {
                 updateHeight(animate = true)
@@ -252,19 +272,48 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
 
     fun setRunning(isRunning: Boolean, statusText: String?) {
         running = isRunning
+        if (isRunning) suggestion = null
         spinner.isVisible = isRunning
         if (isRunning) spinner.resume() else spinner.suspend()
         statusLabel.text = statusText.orEmpty()
         updateSendLook()
+        showPlaceholder()
+    }
+
+    /** Claude Code's guess at the next message, shown as grey text in the empty box. Tab or the Right arrow takes it. */
+    fun setSuggestion(text: String?) {
+        suggestion = text?.trim()?.takeIf { it.isNotEmpty() }
+        showPlaceholder()
+    }
+
+    private fun showPlaceholder() {
+        val placeholder = textArea.emptyText
+        val offered = suggestion?.takeIf { blockedReason == null && !running }
+        if (offered == null) {
+            placeholder.text = blockedReason ?: ASK_PLACEHOLDER
+        } else {
+            placeholder.text = offered
+            placeholder.appendText("    Tab", SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES)
+        }
+        textArea.repaint()
+    }
+
+    private fun takeSuggestion(): Boolean {
+        val offered = suggestion?.takeIf { textArea.text.isEmpty() && blockedReason == null && !running } ?: return false
+        suggestion = null
+        textArea.text = offered
+        textArea.caretPosition = offered.length
+        showPlaceholder()
+        return true
     }
 
     /** Disables typing and says why, for a session another window is already driving. */
     fun setBlocked(reason: String?) {
         blockedReason = reason
         textArea.isEditable = reason == null
-        textArea.emptyText.text = reason ?: "Ask Claude to continue…"
+        showPlaceholder()
         textArea.toolTipText = reason
-        attachButton.usable = reason == null
+        contextButton.usable = reason == null
         overrideChip.isVisible = reason != null
         updateSendLook()
         textArea.repaint()
@@ -381,8 +430,9 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
     }
 
     private fun addAttachments(added: List<ChatAttachment>): Boolean {
+        val fresh = added.filterNot { candidate -> candidate is ChatAttachment.FileReference && attachments.any { it is ChatAttachment.FileReference && it.path == candidate.path } }
         val room = (ChatAttachments.MAX_ATTACHMENTS - attachments.size).coerceAtLeast(0)
-        attachments.addAll(added.take(room))
+        attachments.addAll(fresh.take(room))
         refreshAttachments()
         return true
     }
@@ -401,12 +451,39 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
         repaint()
     }
 
-    private fun chooseFiles() {
-        val descriptor = FileChooserDescriptorFactory.createMultipleFilesNoJarsDescriptor().withTitle("Attach to Your Message")
-        FileChooser.chooseFiles(descriptor, null, null) { chosen ->
-            addAttachments(chosen.map { file -> ChatAttachments.fromFile(File(file.path)) })
-            focusInput()
-        }
+    private fun projectFolder(): File? = projectPath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.isDirectory }
+
+    private fun showContextPicker() {
+        if (blockedReason != null) return
+        ContextPicker.show(contextButton, projectFolder(), listener::openFiles, ::addPaths, ::browseFiles)
+    }
+
+    /** Global Files and Folders: anything on the disk, opening in the session's project folder. */
+    private fun browseFiles() {
+        val descriptor = FileChooserDescriptor(true, true, false, false, false, true).withTitle("Global Files and Folders")
+        val start = projectFolder()?.let { LocalFileSystem.getInstance().findFileByIoFile(it) }
+        FileChooser.chooseFiles(descriptor, null, start) { chosen -> addPaths(chosen.map { File(it.path) }) }
+    }
+
+    private fun addPaths(paths: List<File>) {
+        addAttachments(paths.map(ChatAttachments::fromFile))
+        focusInput()
+    }
+
+    /**
+     * Cmd+V is registered with the IDE for this box, so it comes here whatever the IDE does with Paste
+     * elsewhere. A copied image or files become attachments; anything else is pasted as text.
+     */
+    private fun installPasteShortcut() {
+        val pasteKeys = ActionManager.getInstance().getAction(IdeActions.ACTION_PASTE).shortcutSet
+        DumbAwareAction.create { pasteFromClipboard() }.registerCustomShortcutSet(pasteKeys, textArea, null)
+    }
+
+    private fun pasteFromClipboard() {
+        val contents = CopyPasteManager.getInstance().contents
+        LOG.info("Paste pressed in the reply box (clipboard offers ${contents?.transferDataFlavors?.map { it.mimeType.substringBefore(';') }})")
+        val found = if (blockedReason == null) contents?.let(ClipboardAttachments::attachmentsIn) else null
+        if (found != null) addAttachments(found) else textArea.paste()
     }
 
     // -- typing --------------------------------------------------------------------------------
@@ -424,6 +501,8 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
                         submit()
                         event.consume()
                     }
+
+                    (event.keyCode == KeyEvent.VK_TAB || event.keyCode == KeyEvent.VK_RIGHT) && event.modifiersEx == 0 && takeSuggestion() -> event.consume()
 
                     event.keyCode == KeyEvent.VK_ESCAPE && running -> {
                         listener.onStop()
@@ -475,6 +554,8 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
             nothingToSend -> return
             else -> {
                 historyIndex = -1
+                suggestion = null
+                showPlaceholder()
                 textArea.text = ""
                 val sent = attachments.toList()
                 attachments.clear()
@@ -613,8 +694,8 @@ private abstract class RoundButton : JComponent() {
     override fun getMaximumSize(): Dimension = preferredSize
 }
 
-/** The plus that opens the file picker. It has no fill until the pointer is over it, so it stays out of the way of the text. */
-private class AttachButton(private val onPress: () -> Unit) : RoundButton() {
+/** The paperclip that opens the Context picker. It has no fill until the pointer is over it, so it stays out of the way of the text. */
+private class ContextButton(private val onPress: () -> Unit) : RoundButton() {
 
     var usable: Boolean = true
         set(value) {
@@ -627,7 +708,7 @@ private class AttachButton(private val onPress: () -> Unit) : RoundButton() {
     override val isActive: Boolean get() = usable
 
     init {
-        toolTipText = "Attach files or images"
+        toolTipText = "Add files, folders or images"
         cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
     }
 
@@ -643,13 +724,43 @@ private class AttachButton(private val onPress: () -> Unit) : RoundButton() {
                 canvas.fillOval(shrink, shrink, diameter, diameter)
             }
             canvas.color = if (usable) ColorUtil.mix(Ui.inkMuted, Ui.ink, hoverMix) else ColorUtil.withAlpha(Ui.inkMuted, 0.5)
-            canvas.stroke = BasicStroke(JBUI.scale(1).toFloat() * 1.6f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
-            val reach = JBUI.scale(5)
-            canvas.drawLine(width / 2 - reach, height / 2, width / 2 + reach, height / 2)
-            canvas.drawLine(width / 2, height / 2 - reach, width / 2, height / 2 + reach)
+            val side = JBUI.scale(CLIP_SIDE).toDouble()
+            canvas.transform(AffineTransform().apply {
+                translate((width - side) / 2, (height - side) / 2)
+                scale(side / CLIP_BOX, side / CLIP_BOX)
+            })
+            canvas.stroke = BasicStroke(CLIP_STROKE, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+            canvas.draw(paperclip())
         } finally {
             canvas.dispose()
         }
+    }
+
+    /** A paperclip drawn in a 24 by 24 box: straight runs joined by three half circles, the way the usual icon sets draw it. */
+    private fun paperclip(): Path2D.Double = Path2D.Double().apply {
+        moveTo(21.44, 11.05)
+        lineTo(12.25, 20.24)
+        halfCircle(12.25, 20.24, 3.76, 11.75)
+        lineTo(12.95, 2.56)
+        halfCircle(12.95, 2.56, 18.61, 8.22)
+        lineTo(9.41, 17.41)
+        halfCircle(9.41, 17.41, 6.58, 14.58)
+        lineTo(15.07, 6.10)
+    }
+
+    /** Joins the current point to the next one by the half circle that turns clockwise on screen. */
+    private fun Path2D.Double.halfCircle(fromX: Double, fromY: Double, toX: Double, toY: Double) {
+        val centerX = (fromX + toX) / 2
+        val centerY = (fromY + toY) / 2
+        val radius = hypot(toX - fromX, toY - fromY) / 2
+        val startDegrees = Math.toDegrees(atan2(centerY - fromY, fromX - centerX))
+        append(Arc2D.Double(centerX - radius, centerY - radius, radius * 2, radius * 2, startDegrees, -180.0, Arc2D.OPEN), true)
+    }
+
+    private companion object {
+        const val CLIP_BOX = 24.0
+        const val CLIP_SIDE = 15
+        const val CLIP_STROKE = 2.0f
     }
 }
 

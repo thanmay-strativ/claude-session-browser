@@ -29,6 +29,7 @@ import javax.swing.text.LabelView
 import javax.swing.text.ParagraphView
 import javax.swing.text.SimpleAttributeSet
 import javax.swing.text.StyleConstants
+import javax.swing.text.StyleContext
 import javax.swing.text.StyledDocument
 import javax.swing.text.StyledEditorKit
 import javax.swing.text.View
@@ -156,7 +157,19 @@ internal class CodeText(
         foreground = if (muted) Ui.inkMuted else Ui.ink
         text = code
         caretPosition = 0
+        applyForegroundToText()
         highlight(language, code)
+    }
+
+    /**
+     * A styled document paints any run that has no colour of its own in black, whatever the pane's
+     * foreground says. Black on white goes unnoticed in the light theme and is close to invisible
+     * in the dark one, so the pane's colour is given to the document's default style, which every
+     * run without its own colour falls back to. Highlighted tokens keep theirs.
+     */
+    private fun applyForegroundToText() {
+        val defaultStyle = (document as? StyledDocument)?.getStyle(StyleContext.DEFAULT_STYLE) ?: return
+        StyleConstants.setForeground(defaultStyle, foreground)
     }
 
     private fun highlight(language: String?, code: String) {

@@ -15,7 +15,7 @@ class ClaudeSessionFileEditor(
     private val file: ClaudeSessionVirtualFile,
 ) : UserDataHolderBase(), FileEditor {
 
-    private val view = TranscriptView(project, file.session)
+    private val view = TranscriptView(project, file.session).also { it.refreshUsage() }
 
     override fun getComponent(): JComponent = view
 
