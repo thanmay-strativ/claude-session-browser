@@ -13,7 +13,7 @@
                 that follows the session as it is written, with tool calls folded into one
                 quiet line each, edits shown as diffs, and a box at the bottom to answer from.
                 Pick the model, effort and permission mode, and approve or deny Claude's tool
-                requests right in the conversation. Start a brand new session in any folder
+                requests right in the conversation. Paste or attach images and files to a reply. Start a brand new session in any folder
                 with <b>+ New session</b>. The play button at the start of any row, or
                 <b>Open in Terminal</b>, resumes a session in an integrated Terminal tab
                 (<code>claude --resume &lt;id&gt;</code>) instead.</li>
@@ -46,6 +46,20 @@
     ]]></description>
 
     <change-notes><![CDATA[
+        <h4>1.4.0</h4>
+        <ul>
+            <li>Paste a copied image into the reply box with Cmd+V, drop files onto it, or use the
+                new + button to attach images and files; Claude sees them with your message</li>
+            <li>Models now show their version in the chip and the dropdown (Sonnet 5.5, Opus 5.5,
+                Haiku 5.5, Fable 5.2)</li>
+            <li>A line under the box shows the context used against the model's window, your 5h and
+                7d usage with the time to reset, tool calls, how long the session has run, the
+                folder and the branch</li>
+            <li>Commands you run with ! now show as Bash rows with their output instead of as your
+                messages, and no longer count as tool calls</li>
+            <li>The session list responds under the cursor: rows light up, the resume button gives
+                press feedback, and the highlight stays through the 10 second refresh</li>
+        </ul>
         <h4>1.3.0</h4>
         <ul>
             <li>Reply to a session without leaving the IDE: a box under the conversation, with
