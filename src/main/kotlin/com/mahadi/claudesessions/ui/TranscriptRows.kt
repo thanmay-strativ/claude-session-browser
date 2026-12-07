@@ -11,6 +11,7 @@ import com.intellij.util.ui.HTMLEditorKitBuilder
 import com.intellij.util.ui.JBFont
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
+import com.mahadi.claudesessions.EntryImage
 import com.mahadi.claudesessions.EntryKind
 import com.mahadi.claudesessions.FileEdit
 import com.mahadi.claudesessions.PermissionRequest
@@ -130,7 +131,7 @@ internal class MessageCard(val entry: TranscriptEntry, blocks: List<MarkdownBloc
         // would stretch it to the full height of the row.
         val actions = JBPanel<JBPanel<*>>(FlowLayout(FlowLayout.RIGHT, JBUI.scale(5), 0)).apply {
             isOpaque = false
-            add(CopyChip("Copy") { entry.text })
+            if (entry.text.isNotBlank()) add(CopyChip("Copy") { entry.text })
         }
 
         add(
@@ -141,8 +142,22 @@ internal class MessageCard(val entry: TranscriptEntry, blocks: List<MarkdownBloc
             },
             BorderLayout.NORTH,
         )
-        add(messageBody(blocks, entry.text).apply { border = JBUI.Borders.emptyTop(5) }, BorderLayout.CENTER)
+        add(
+            JBPanel<JBPanel<*>>(VerticalLayout(JBUI.scale(8))).apply {
+                isOpaque = false
+                border = JBUI.Borders.emptyTop(5)
+                if (entry.text.isNotBlank()) add(messageBody(blocks, entry.text))
+                if (entry.images.isNotEmpty()) add(imageRow(entry.images))
+            },
+            BorderLayout.CENTER,
+        )
     }
+
+    private fun imageRow(images: List<EntryImage>): JComponent =
+        JBPanel<JBPanel<*>>(OverflowRowLayout(JBUI.scale(8))).apply {
+            isOpaque = false
+            images.forEach { add(ImageThumb(it)) }
+        }
 
     override fun markMatch(isMatch: Boolean) {
         rail = if (isMatch) Ui.ATTENTION else baseRail
@@ -150,6 +165,65 @@ internal class MessageCard(val entry: TranscriptEntry, blocks: List<MarkdownBloc
 
     override fun showQuery(query: String) = showQueryIn(this, query)
 }
+
+/**
+ * A picture that came with a message, drawn at most 180 by 120 with a hairline edge so a white
+ * screenshot does not dissolve into the card. When the copy could not be read it says what it was.
+ */
+internal class ImageThumb(private val image: EntryImage) : JComponent() {
+
+    private val size: Dimension = run {
+        val maxWidth = JBUI.scale(THUMB_MAX_WIDTH)
+        val maxHeight = JBUI.scale(THUMB_MAX_HEIGHT)
+        val preview = image.preview
+        if (preview == null) {
+            Dimension(JBUI.scale(96), JBUI.scale(56))
+        } else {
+            val ratio = minOf(maxWidth.toDouble() / preview.width, maxHeight.toDouble() / preview.height, 1.0)
+            Dimension((preview.width * ratio).toInt().coerceAtLeast(1), (preview.height * ratio).toInt().coerceAtLeast(1))
+        }
+    }
+
+    init {
+        isOpaque = false
+        toolTipText = image.mediaType.takeIf { it.isNotBlank() }
+    }
+
+    override fun getPreferredSize(): Dimension = size
+
+    override fun getMinimumSize(): Dimension = size
+
+    override fun getMaximumSize(): Dimension = size
+
+    override fun paintComponent(graphics: Graphics) {
+        val canvas = Ui.antialiased(graphics.create())
+        try {
+            val radius = JBUI.scale(8)
+            val preview = image.preview
+            if (preview == null) {
+                canvas.color = Ui.CHIP_SURFACE
+                canvas.fillRoundRect(0, 0, width - 1, height - 1, radius, radius)
+                canvas.color = Ui.inkMuted
+                canvas.font = JBFont.small()
+                val metrics = canvas.fontMetrics
+                canvas.drawString("Image", (width - metrics.stringWidth("Image")) / 2, (height - metrics.height) / 2 + metrics.ascent)
+            } else {
+                val clip = canvas.clip
+                canvas.clip = java.awt.geom.RoundRectangle2D.Float(0f, 0f, width.toFloat(), height.toFloat(), radius.toFloat(), radius.toFloat())
+                canvas.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+                canvas.drawImage(preview, 0, 0, width, height, null)
+                canvas.clip = clip
+            }
+            canvas.color = Ui.CARD_BORDER
+            canvas.drawRoundRect(0, 0, width - 1, height - 1, radius, radius)
+        } finally {
+            canvas.dispose()
+        }
+    }
+}
+
+private const val THUMB_MAX_WIDTH = 180
+private const val THUMB_MAX_HEIGHT = 120
 
 internal fun messageBody(blocks: List<MarkdownBlock>, fallbackText: String): JComponent =
     JBPanel<JBPanel<*>>(VerticalLayout(JBUI.scale(6))).apply {

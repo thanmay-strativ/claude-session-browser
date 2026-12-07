@@ -76,20 +76,29 @@ internal object TranscriptFixtures {
         }
 
         Files.writeString(transcript, lines.joinToString("\n") + "\n")
-        return ClaudeSession(
-            sessionId = SESSION_ID,
-            title = "Fix the retry backoff that never resets",
-            firstPrompt = "Please look into why requests keep failing",
-            projectPath = directory.toString(),
-            projectName = "payments-api",
-            encodedDirName = "-work-payments-api",
-            transcriptPath = transcript,
-            lastModifiedMillis = Files.getLastModifiedTime(transcript).toMillis(),
-            messageCount = turns * 7,
-            model = "sonnet",
-            gitBranch = "feature/PROJ-1234-retry-fix",
-        )
+        return sessionFor(directory, transcript, turns * 7)
     }
+
+    /** A session whose file holds exactly [rawLines], for a test that needs a line shape the generator does not write. */
+    fun rawSession(directory: Path, rawLines: List<String>): ClaudeSession {
+        val transcript = directory.resolve("$SESSION_ID.jsonl")
+        Files.writeString(transcript, rawLines.joinToString("\n") + "\n")
+        return sessionFor(directory, transcript, rawLines.size)
+    }
+
+    private fun sessionFor(directory: Path, transcript: Path, messageCount: Int): ClaudeSession = ClaudeSession(
+        sessionId = SESSION_ID,
+        title = "Fix the retry backoff that never resets",
+        firstPrompt = "Please look into why requests keep failing",
+        projectPath = directory.toString(),
+        projectName = "payments-api",
+        encodedDirName = "-work-payments-api",
+        transcriptPath = transcript,
+        lastModifiedMillis = Files.getLastModifiedTime(transcript).toMillis(),
+        messageCount = messageCount,
+        model = "sonnet",
+        gitBranch = "feature/PROJ-1234-retry-fix",
+    )
 
     private fun userLine(text: String, timestamp: String): String = envelope("user", timestamp) {
         add("message", obj("role" to "user", "content" to text))

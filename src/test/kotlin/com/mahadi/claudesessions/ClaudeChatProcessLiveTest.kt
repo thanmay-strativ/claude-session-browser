@@ -1,34 +1,41 @@
 package com.mahadi.claudesessions
 
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import java.awt.Color
+import java.awt.image.BufferedImage
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Runs the real `claude` CLI through [ClaudeChatProcess] for one tiny turn, to check the pieces
+ * Runs the real `claude` CLI through [ClaudeChatProcess] for two tiny turns, to check the pieces
  * the unit tests cannot: that a brand new session id and the folder name [NewSession] predicts are
- * what Claude Code really writes, and that what it writes is what [TranscriptTail] reads back.
+ * what Claude Code really writes, that what it writes is what [TranscriptTail] reads back, that a
+ * model picked by its full id is accepted, that an image sent the way the input box sends it is
+ * seen by the model and stored where the reader looks for it, and that the figures for the line
+ * under the box (context window, usage limits) really arrive.
  *
  * Off unless `CLAUDE_LIVE_TEST=1`, because it spends a few tokens on the signed-in account:
  * `CLAUDE_LIVE_TEST=1 ./gradlew test --tests '*ClaudeChatProcessLiveTest'`.
  */
 class ClaudeChatProcessLiveTest : BasePlatformTestCase() {
 
-    fun testOneTurnIsWrittenWhereTheViewWillLookForIt() {
+    fun testTwoTurnsAreWrittenWhereTheViewWillLookForThem() {
         if (System.getenv("CLAUDE_LIVE_TEST") != "1") return
 
         val workingDirectory = Files.createTempDirectory("chat-live")
         val session = NewSession.create(workingDirectory.toString())
-        val finished = CountDownLatch(1)
+        val turnFinished = AtomicReference(CountDownLatch(1))
         val turnFailure = AtomicReference<String?>("turn never finished")
         val committedBlocks = AtomicReference(0)
         val exitReport = AtomicReference<String?>(null)
+        val contextWindows = AtomicReference<Map<String, Long>>(emptyMap())
+        val limitsReports = AtomicReference(0)
 
         val process = ClaudeChatProcess(
             session,
-            ChatOptions(model = "haiku"),
+            ChatOptions(model = "claude-haiku-5-5"),
             object : ChatListener {
                 override fun onTextSoFar(text: String) {}
 
@@ -42,21 +49,44 @@ class ClaudeChatProcessLiveTest : BasePlatformTestCase() {
 
                 override fun onTurnFinished(failure: String?) {
                     turnFailure.set(failure)
-                    finished.countDown()
+                    turnFinished.get().countDown()
                 }
 
                 override fun onExit(exitCode: Int, errorTail: String) {
                     exitReport.set("exit $exitCode: $errorTail")
-                    finished.countDown()
+                    turnFinished.get().countDown()
+                }
+
+                override fun onRateLimits(limits: RateLimits) {
+                    limitsReports.updateAndGet { it + 1 }
+                }
+
+                override fun onContextWindow(model: String, tokens: Long) {
+                    contextWindows.updateAndGet { it + (model to tokens) }
                 }
             },
         )
 
+        fun awaitTurn(label: String) {
+            assertTrue("No turn finished in time for $label. ${exitReport.get().orEmpty()}", turnFinished.get().await(120, TimeUnit.SECONDS))
+            assertNull("Claude reported a failure for $label. ${exitReport.get().orEmpty()}", turnFailure.get())
+        }
+
         try {
             process.start()
             process.send("Reply with exactly the one word: pong")
-            assertTrue("No turn finished in time. ${exitReport.get().orEmpty()}", finished.await(120, TimeUnit.SECONDS))
-            assertNull("Claude reported a failure. ${exitReport.get().orEmpty()}", turnFailure.get())
+            awaitTurn("the text turn")
+
+            turnFinished.set(CountDownLatch(1))
+            turnFailure.set("turn never finished")
+            val red = BufferedImage(64, 64, BufferedImage.TYPE_INT_RGB).apply {
+                val canvas = createGraphics()
+                canvas.color = Color(220, 20, 20)
+                canvas.fillRect(0, 0, 64, 64)
+                canvas.dispose()
+            }
+            process.send(ChatAttachments.contentOf("What single colour fills this image? Reply with one word.", listOf(ChatAttachments.fromImage(red, "Pasted image"))))
+            awaitTurn("the image turn")
 
             val transcript = session.transcriptPath
             assertTrue("Expected Claude Code to write $transcript, the path NewSession predicted", Files.isRegularFile(transcript))
@@ -64,8 +94,14 @@ class ClaudeChatProcessLiveTest : BasePlatformTestCase() {
             val entries = TranscriptTail(transcript).poll()?.entries.orEmpty()
             val replies = entries.filter { it.kind == EntryKind.ASSISTANT }.map { it.text }
             assertTrue("Expected a 'pong' reply in $replies", replies.any { it.contains("pong", ignoreCase = true) })
+            assertTrue("The model should have seen the red image, replies were $replies", replies.any { it.contains("red", ignoreCase = true) })
             assertTrue("The user's prompt should be in the file too", entries.any { it.kind == EntryKind.USER && it.text.contains("pong") })
+            val imageMessage = entries.single { it.kind == EntryKind.USER && it.images.isNotEmpty() }
+            assertEquals("What single colour fills this image? Reply with one word.", imageMessage.text)
+            assertNotNull("The stored image should be readable as a preview", imageMessage.images.single().preview)
             assertTrue("The process never reported a committed block", committedBlocks.get() > 0)
+            assertTrue("Expected a context window for the model, got ${contextWindows.get()}", contextWindows.get().values.any { it > 0 })
+            println("LIVE context windows=${contextWindows.get()} rateLimitReports=${limitsReports.get()}")
         } finally {
             process.close()
             removeWhatTheRunLeftBehind(session.transcriptPath.parent)

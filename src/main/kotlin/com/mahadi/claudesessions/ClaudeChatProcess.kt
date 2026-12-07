@@ -1,8 +1,10 @@
 package com.mahadi.claudesessions
 
 import com.google.gson.JsonArray
+import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.google.gson.JsonPrimitive
 import com.intellij.execution.configurations.GeneralCommandLine
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.util.concurrency.AppExecutorUtil
@@ -53,6 +55,12 @@ interface ChatListener {
     fun onTurnFinished(failure: String?)
 
     fun onExit(exitCode: Int, errorTail: String)
+
+    /** Claude Code's latest word on the usage limits, sent while it answers. */
+    fun onRateLimits(limits: RateLimits) {}
+
+    /** A model's context window in tokens, sent with the end of each turn. */
+    fun onContextWindow(model: String, tokens: Long) {}
 }
 
 /**
@@ -70,6 +78,30 @@ internal fun chatArguments(sessionId: String, resume: Boolean, options: ChatOpti
     options.model?.let { addAll(listOf("--model", it)) }
     options.effort?.let { addAll(listOf("--effort", it)) }
     options.permissionMode?.let { addAll(listOf("--permission-mode", it)) }
+}
+
+/**
+ * The usage limits in one of Claude Code's `rate_limit_info` events: how much of the five-hour and
+ * seven-day windows is spent (a fraction) and when each starts over. Null when it names neither.
+ */
+internal fun rateLimitsFrom(info: JsonObject): RateLimits? {
+    val windows = info.objectOrNull("unifiedWindows") ?: return null
+    val limits = RateLimits(rateWindowFrom(windows.objectOrNull("five_hour")), rateWindowFrom(windows.objectOrNull("seven_day")))
+    return limits.takeIf { it.fiveHour != null || it.sevenDay != null }
+}
+
+private fun rateWindowFrom(window: JsonObject?): RateWindow? {
+    val used = window?.doubleOrNull("utilization") ?: return null
+    val resets = window.longOrZero("resetsAt").takeIf { it > 0 } ?: return null
+    return RateWindow(used, resets)
+}
+
+/** Each model's context window, from the `modelUsage` a `result` event carries. */
+internal fun contextWindowsFrom(result: JsonObject): Map<String, Long> {
+    val usage = result.objectOrNull("modelUsage") ?: return emptyMap()
+    return usage.entrySet().mapNotNull { (model, entry) ->
+        (entry as? JsonObject)?.longOrZero("contextWindow")?.takeIf { it > 0 }?.let { model to it }
+    }.toMap()
 }
 
 /**
@@ -113,13 +145,16 @@ class ClaudeChatProcess(
         startThread("stderr", ::drainErrors)
     }
 
-    fun send(text: String) {
+    fun send(text: String) = send(JsonPrimitive(text))
+
+    /** [content] is the message's text, or a list of content blocks when it carries images. */
+    fun send(content: JsonElement) {
         write(
             JsonObject().apply {
                 addProperty("type", "user")
                 add("message", JsonObject().apply {
                     addProperty("role", "user")
-                    addProperty("content", text)
+                    add("content", content)
                 })
             },
         )
@@ -219,11 +254,17 @@ class ClaudeChatProcess(
             "stream_event" -> event.objectOrNull("event")?.let(::handleStreamEvent)
             "assistant", "user" -> listener.onBlockCommitted()
             "control_request" -> handleControlRequest(event)
+            "rate_limit_event" -> event.objectOrNull("rate_limit_info")?.let(::rateLimitsFrom)?.let(listener::onRateLimits)
             "result" -> {
                 textBuffer.setLength(0)
+                reportContextWindows(event)
                 listener.onTurnFinished(failureOf(event))
             }
         }
+    }
+
+    private fun reportContextWindows(result: JsonObject) {
+        contextWindowsFrom(result).forEach { (model, tokens) -> listener.onContextWindow(model, tokens) }
     }
 
     private fun handleStreamEvent(event: JsonObject) {

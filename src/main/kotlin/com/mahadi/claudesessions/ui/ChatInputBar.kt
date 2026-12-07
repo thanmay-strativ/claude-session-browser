@@ -1,5 +1,7 @@
 package com.mahadi.claudesessions.ui
 
+import com.intellij.openapi.fileChooser.FileChooser
+import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory
 import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.ui.ColorUtil
 import com.intellij.ui.awt.RelativePoint
@@ -10,8 +12,14 @@ import com.intellij.ui.components.JBTextArea
 import com.intellij.util.ui.AsyncProcessIcon
 import com.intellij.util.ui.JBFont
 import com.intellij.util.ui.JBUI
-import com.intellij.util.ui.UIUtil
+import com.mahadi.claudesessions.ChatAttachment
+import com.mahadi.claudesessions.ChatAttachments
 import com.mahadi.claudesessions.ChatOptions
+import com.mahadi.claudesessions.ChatStatus
+import com.mahadi.claudesessions.ContextWindows
+import com.mahadi.claudesessions.ModelNames
+import com.mahadi.claudesessions.RateLimitCache
+import com.mahadi.claudesessions.RateWindow
 import com.mahadi.claudesessions.SessionSettings
 import com.mahadi.claudesessions.TranscriptMeta
 import java.awt.BasicStroke
@@ -29,25 +37,24 @@ import java.awt.event.KeyAdapter
 import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import java.io.File
 import javax.swing.JComponent
 import javax.swing.ScrollPaneConstants
 import javax.swing.Timer
+import javax.swing.border.Border
 import javax.swing.event.DocumentEvent
 import javax.swing.plaf.TextUI
 import javax.swing.text.View
 import kotlin.math.ceil
+import kotlin.math.max
 
 private const val MAX_VISIBLE_LINES = 10
 private const val GROW_MILLIS = 120
 private const val PRESS_MILLIS = 100
-private const val SEND_DIAMETER = 28
-
-private val MODELS: List<Pair<String?, String>> = listOf(
-    null to "Session default",
-    "opus" to "Opus",
-    "sonnet" to "Sonnet",
-    "haiku" to "Haiku",
-)
+private const val BUTTON_DIAMETER = 28
+private const val STATUS_REFRESH_MILLIS = 60_000
+private const val WARN_PERCENT = 50
+private const val DANGER_PERCENT = 80
 
 private val EFFORTS: List<Pair<String?, String>> = listOf(
     null to "Session default",
@@ -68,28 +75,36 @@ private val MODES: List<Pair<String?, String>> = listOf(
     "dontAsk" to "Don't ask",
 )
 
+/** One figure in the line under the box: its text, a warning colour when it needs one, and what it means. */
+private data class StatusItem(val text: String, val tone: Color?, val tooltip: String)
+
 /**
  * Where you talk to Claude: a text box that grows with what you type, and under it what the next
- * message will run with, in the order a person checks it.
+ * message will run with, in the order a person checks it, then a line of how the session is doing.
  *
  * Enter sends and Shift+Enter starts a new line, because that is what the terminal does and what
  * most chat boxes do. While Claude is working the box stays usable: a message sent then waits its
- * turn, and Esc stops the one in progress.
+ * turn, and Esc stops the one in progress. Images pasted or dropped on the box, and files picked
+ * with the plus button, wait above the text as small chips until the message is sent.
  */
 internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputBar>(BorderLayout()) {
 
     interface Listener {
-        fun onSend(text: String)
+        fun onSend(text: String, attachments: List<ChatAttachment>)
 
         fun onStop()
 
         fun onOverrideBlock()
     }
 
-    private var modelChoice: String? = SessionSettings.chatOption("model")
+    private var modelChoice: String? = ModelNames.migrated(SessionSettings.chatOption("model"))
     private var effortChoice: String? = SessionSettings.chatOption("effort")
     private var modeChoice: String? = SessionSettings.chatOption("mode")
     private var meta = TranscriptMeta()
+    private var branch: String? = null
+    private var toolCalls = 0
+    private var startedMillis: Long? = null
+    private var projectPath: String? = null
 
     val options: ChatOptions get() = ChatOptions(modelChoice, effortChoice, modeChoice)
 
@@ -98,12 +113,14 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
     private var history: List<String> = emptyList()
     private var historyIndex = -1
     private var draftBeforeHistory = ""
+    private val attachments = ArrayList<ChatAttachment>()
+    private var statusItems: List<StatusItem> = emptyList()
 
     private val textArea = JBTextArea(1, 20).apply {
         lineWrap = true
         wrapStyleWord = true
         isOpaque = false
-        border = JBUI.Borders.empty(9, 12, 9, 4)
+        border = JBUI.Borders.empty(9, 6, 9, 4)
         emptyText.text = "Ask Claude to continue…"
     }
 
@@ -117,17 +134,26 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
     }
 
     private val sendButton = SendButton { submit() }
+    private val attachButton = AttachButton { chooseFiles() }
+    private val attachmentTray = JBPanel<JBPanel<*>>(WrapRowLayout(JBUI.scale(6))).apply {
+        isOpaque = false
+        border = JBUI.Borders.empty(8, 8, 0, 8)
+        isVisible = false
+    }
 
-    private val modelChip = DropdownChip("Model") { anchor -> choose(anchor, "Model", MODELS, modelChoice) { modelChoice = it; saved("model", it) } }
+    private val modelChip = DropdownChip("Model") { anchor -> choose(anchor, "Model", modelChoices(), modelChoice) { modelChoice = it; saved("model", it) } }
     private val effortChip = DropdownChip("Effort") { anchor -> choose(anchor, "Effort", EFFORTS, effortChoice) { effortChoice = it; saved("effort", it) } }
     private val modeChip = DropdownChip("Mode") { anchor -> choose(anchor, "Permission mode", MODES, modeChoice) { modeChoice = it; saved("mode", it) } }
-    private val contextLabel = smallLabel().apply { border = JBUI.Borders.emptyLeft(6) }
-    private val branchLabel = smallLabel().apply { border = JBUI.Borders.emptyLeft(6) }
     private val hintLabel = smallLabel("Enter to send  ·  Shift+Enter for a new line").apply { border = JBUI.Borders.emptyLeft(10) }
 
     private val spinner = AsyncProcessIcon("Claude is working").apply { isVisible = false }
     private val statusLabel = smallLabel()
     private val overrideChip = ActionChip("Reply anyway") { listener.onOverrideBlock() }.apply { isVisible = false }
+    private val statusStrip = JBPanel<JBPanel<*>>(OverflowRowLayout(JBUI.scale(6))).apply {
+        isOpaque = false
+        border = JBUI.Borders.emptyTop(7)
+    }
+    private val statusClock = Timer(STATUS_REFRESH_MILLIS) { refreshStatus() }
 
     private var growTween: Timer? = null
     private var shownHeight = 0
@@ -139,15 +165,10 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
         )
 
         val surface = InputSurface(textArea).apply {
+            add(attachmentTray, BorderLayout.NORTH)
+            add(bottomAligned(attachButton, JBUI.Borders.empty(0, 6, 6, 0)), BorderLayout.WEST)
             add(scrollPane, BorderLayout.CENTER)
-            add(
-                JBPanel<JBPanel<*>>(BorderLayout()).apply {
-                    isOpaque = false
-                    border = JBUI.Borders.empty(0, 0, 6, 6)
-                    add(sendButton, BorderLayout.SOUTH)
-                },
-                BorderLayout.EAST,
-            )
+            add(bottomAligned(sendButton, JBUI.Borders.empty(0, 0, 6, 6)), BorderLayout.EAST)
         }
 
         val chips = JBPanel<JBPanel<*>>(OverflowRowLayout(JBUI.scale(6))).apply {
@@ -155,8 +176,6 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
             add(modelChip)
             add(effortChip)
             add(modeChip)
-            add(contextLabel)
-            add(branchLabel)
             add(hintLabel)
         }
         val status = JBPanel<JBPanel<*>>(FlowLayout(FlowLayout.RIGHT, JBUI.scale(6), 0)).apply {
@@ -171,11 +190,17 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
             add(chips, BorderLayout.CENTER)
             add(status, BorderLayout.EAST)
         }
+        val below = JBPanel<JBPanel<*>>(BorderLayout()).apply {
+            isOpaque = false
+            add(footer, BorderLayout.NORTH)
+            add(statusStrip, BorderLayout.SOUTH)
+        }
 
         add(surface, BorderLayout.CENTER)
-        add(footer, BorderLayout.SOUTH)
+        add(below, BorderLayout.SOUTH)
 
         installKeys()
+        installAttachmentTransfer(surface)
         textArea.document.addDocumentListener(object : com.intellij.ui.DocumentAdapter() {
             override fun textChanged(event: DocumentEvent) {
                 updateHeight(animate = true)
@@ -186,6 +211,7 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
             override fun componentResized(event: ComponentEvent) = updateHeight(animate = false)
         })
         refreshChips()
+        refreshStatus()
         updateSendLook()
         shownHeight = minimumHeight()
         scrollPane.preferredSize = Dimension(1, shownHeight)
@@ -193,14 +219,30 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
 
     val inputComponent: JComponent get() = textArea
 
-    fun setMeta(newMeta: TranscriptMeta, branch: String?) {
+    override fun addNotify() {
+        super.addNotify()
+        statusClock.start()
+        refreshStatus()
+    }
+
+    override fun removeNotify() {
+        statusClock.stop()
+        super.removeNotify()
+    }
+
+    fun setMeta(newMeta: TranscriptMeta, branchName: String?) {
         meta = newMeta
-        contextLabel.text = newMeta.contextTokens?.let { "ctx ${Ui.formatCompact(it)}" }.orEmpty()
-        contextLabel.toolTipText = newMeta.contextTokens?.let { "%,d tokens in the conversation so far".format(it) }
-        contextLabel.isVisible = newMeta.contextTokens != null
-        branchLabel.text = branch.orEmpty()
-        branchLabel.isVisible = !branch.isNullOrBlank() && branch != "HEAD"
+        branch = branchName
         refreshChips()
+        refreshStatus()
+    }
+
+    /** What the line under the box says about the session itself: tool calls so far, when it began, and where it runs. */
+    fun setActivity(toolCallCount: Int, sessionStartMillis: Long?, folder: String?) {
+        toolCalls = toolCallCount
+        startedMillis = sessionStartMillis
+        projectPath = folder
+        refreshStatus()
     }
 
     /** Earlier prompts, oldest first, for the Up arrow to walk back through. */
@@ -222,6 +264,7 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
         textArea.isEditable = reason == null
         textArea.emptyText.text = reason ?: "Ask Claude to continue…"
         textArea.toolTipText = reason
+        attachButton.usable = reason == null
         overrideChip.isVisible = reason != null
         updateSendLook()
         textArea.repaint()
@@ -231,10 +274,64 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
         textArea.requestFocusInWindow()
     }
 
+    /** Redraws the line under the box from what is known now. Cheap, and does nothing when the words have not changed. */
+    fun refreshStatus() {
+        val items = currentStatusItems()
+        if (items == statusItems) return
+        statusItems = items
+        statusStrip.removeAll()
+        items.forEach { item -> statusStrip.add(Chip(item.text, item.tone).apply { toolTipText = item.tooltip }) }
+        statusStrip.revalidate()
+        statusStrip.repaint()
+    }
+
+    /** Most useful first, because a narrow box drops the last ones: how full the conversation is, the limits, then the rest. */
+    private fun currentStatusItems(): List<StatusItem> = buildList {
+        val nowSeconds = System.currentTimeMillis() / 1000
+        contextItem()?.let(::add)
+        val limits = RateLimitCache.current()
+        limitItem("5h", "Five-hour limit", limits?.fiveHour, nowSeconds)?.let(::add)
+        limitItem("7d", "Seven-day limit", limits?.sevenDay, nowSeconds)?.let(::add)
+        if (toolCalls > 0) add(StatusItem("tools $toolCalls", null, "$toolCalls tool calls in this session"))
+        startedMillis?.let { started ->
+            add(StatusItem("up ${ChatStatus.span(nowSeconds - started / 1000)}", null, "This session began ${ChatStatus.span(nowSeconds - started / 1000)} ago"))
+        }
+        projectPath?.takeIf { it.isNotBlank() }?.let { add(StatusItem(ChatStatus.shortPath(it, System.getProperty("user.home").orEmpty()), null, it)) }
+        branch?.takeIf { it.isNotBlank() && it != "HEAD" }?.let { add(StatusItem(it, null, "Git branch")) }
+    }
+
+    private fun contextItem(): StatusItem? {
+        val used = meta.contextTokens ?: return null
+        val window = ContextWindows.of(meta.model)?.takeIf { it > 0 }
+        val tooltip = if (window == null) "%,d tokens in the conversation so far".format(used) else "%,d of %,d tokens used".format(used, window)
+        return StatusItem("ctx ${ChatStatus.context(used, window)}", toneFor(window?.let { (used * 100 / it).toInt() }), tooltip)
+    }
+
+    private fun limitItem(label: String, name: String, window: RateWindow?, nowSeconds: Long): StatusItem? {
+        if (window == null || window.resetsAtSeconds <= nowSeconds) return null
+        val percent = ChatStatus.percent(window.usedFraction)
+        val resets = ChatStatus.span(window.resetsAtSeconds - nowSeconds)
+        return StatusItem("$label $percent% ($resets)", toneFor(percent), "$name: $percent% used, starts over in $resets")
+    }
+
+    private fun toneFor(percent: Int?): Color? = when {
+        percent == null -> null
+        percent >= DANGER_PERCENT -> Ui.BAD
+        percent >= WARN_PERCENT -> Ui.ATTENTION
+        else -> null
+    }
+
     private fun smallLabel(text: String = ""): JBLabel = JBLabel(text).apply {
         font = JBFont.small()
         foreground = Ui.inkMuted
     }
+
+    private fun bottomAligned(button: JComponent, padding: Border): JComponent =
+        JBPanel<JBPanel<*>>(BorderLayout()).apply {
+            isOpaque = false
+            border = padding
+            add(button, BorderLayout.SOUTH)
+        }
 
     private fun saved(name: String, value: String?) {
         SessionSettings.setChatOption(name, value)
@@ -242,7 +339,7 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
     }
 
     private fun refreshChips() {
-        modelChip.setLabel(MODELS.labelOf(modelChoice) ?: modelNameOf(meta.model) ?: "Model")
+        modelChip.setLabel(ModelNames.label(modelChoice) ?: ModelNames.label(meta.model) ?: "Model")
         effortChip.setLabel(EFFORTS.labelOf(effortChoice) ?: EFFORTS.labelOf(meta.effort) ?: "Effort")
         modeChip.setLabel(MODES.labelOf(modeChoice) ?: MODES.labelOf(meta.permissionMode) ?: "Mode")
         (modelChip.parent as? JComponent)?.revalidate()
@@ -251,13 +348,11 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
     private fun List<Pair<String?, String>>.labelOf(value: String?): String? =
         value?.let { wanted -> firstOrNull { it.first == wanted }?.second }
 
-    private fun modelNameOf(raw: String?): String? = when {
-        raw == null -> null
-        raw.contains("opus") -> "Opus"
-        raw.contains("sonnet") -> "Sonnet"
-        raw.contains("haiku") -> "Haiku"
-        raw.contains("fable") -> "Fable"
-        else -> raw
+    /** The session's own model is named on the first row, so "Session default" says what it would run. */
+    private fun modelChoices(): List<Pair<String?, String>> {
+        val current = ModelNames.label(meta.model)
+        val default = if (current == null) "Session default" else "Session default ($current)"
+        return listOf<Pair<String?, String>>(null to default) + ModelNames.CHOICES.map { it.id to it.label }
     }
 
     private fun choose(
@@ -275,6 +370,46 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
             .createPopup()
             .show(RelativePoint.getNorthWestOf(anchor))
     }
+
+    // -- attachments ---------------------------------------------------------------------------
+
+    /** Paste and drop both land here: the text box keeps pasting text as before, and anything else goes to the tray. */
+    private fun installAttachmentTransfer(surface: JComponent) {
+        val accepting = { blockedReason == null }
+        textArea.transferHandler = AttachmentTransferHandler(textArea.transferHandler, accepting, ::addAttachments)
+        surface.transferHandler = AttachmentTransferHandler(null, accepting, ::addAttachments)
+    }
+
+    private fun addAttachments(added: List<ChatAttachment>): Boolean {
+        val room = (ChatAttachments.MAX_ATTACHMENTS - attachments.size).coerceAtLeast(0)
+        attachments.addAll(added.take(room))
+        refreshAttachments()
+        return true
+    }
+
+    private fun removeAttachment(attachment: ChatAttachment) {
+        attachments.remove(attachment)
+        refreshAttachments()
+    }
+
+    private fun refreshAttachments() {
+        attachmentTray.removeAll()
+        attachments.forEach { attachment -> attachmentTray.add(AttachmentChip(attachment) { removeAttachment(attachment) }) }
+        attachmentTray.isVisible = attachments.isNotEmpty()
+        updateSendLook()
+        revalidate()
+        repaint()
+    }
+
+    private fun chooseFiles() {
+        val descriptor = FileChooserDescriptorFactory.createMultipleFilesNoJarsDescriptor().withTitle("Attach to Your Message")
+        FileChooser.chooseFiles(descriptor, null, null) { chosen ->
+            addAttachments(chosen.map { file -> ChatAttachments.fromFile(File(file.path)) })
+            focusInput()
+        }
+    }
+
+    // -- typing --------------------------------------------------------------------------------
 
     private fun installKeys() {
         textArea.addKeyListener(object : KeyAdapter() {
@@ -333,14 +468,18 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
 
     private fun submit() {
         val text = textArea.text.trim()
+        val nothingToSend = text.isEmpty() && attachments.isEmpty()
         when {
             blockedReason != null -> return
-            text.isEmpty() && running -> listener.onStop()
-            text.isEmpty() -> return
+            nothingToSend && running -> listener.onStop()
+            nothingToSend -> return
             else -> {
                 historyIndex = -1
                 textArea.text = ""
-                listener.onSend(text)
+                val sent = attachments.toList()
+                attachments.clear()
+                refreshAttachments()
+                listener.onSend(text, sent)
             }
         }
     }
@@ -348,7 +487,7 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
     private fun updateSendLook() {
         sendButton.look = when {
             blockedReason != null -> SendLook.DISABLED
-            textArea.text.isNotBlank() -> SendLook.SEND
+            textArea.text.isNotBlank() || attachments.isNotEmpty() -> SendLook.SEND
             running -> SendLook.STOP
             else -> SendLook.DISABLED
         }
@@ -420,28 +559,22 @@ private class InputSurface(private val field: JComponent) : JBPanel<InputSurface
 private enum class SendLook { DISABLED, SEND, STOP }
 
 /**
- * The round send button, which becomes a stop button while Claude is working and there is nothing
- * typed to send. Press shrinks it a few percent: the click is acknowledged before anything else
- * on screen has had time to respond.
+ * A round button that acknowledges the pointer before anything else on screen has had time to
+ * respond: it lightens on hover and shrinks a few percent while pressed.
  */
-private class SendButton(private val onPress: () -> Unit) : JComponent() {
+private abstract class RoundButton : JComponent() {
 
-    var look: SendLook = SendLook.DISABLED
-        set(value) {
-            if (field == value) return
-            field = value
-            cursor = Cursor.getPredefinedCursor(if (value == SendLook.DISABLED) Cursor.DEFAULT_CURSOR else Cursor.HAND_CURSOR)
-            repaint()
-        }
-
-    private var hoverMix = 0.0
-    private var pressMix = 0.0
+    protected var hoverMix = 0.0
+    protected var pressMix = 0.0
     private var hoverTween: Timer? = null
     private var pressTween: Timer? = null
 
+    protected abstract val isActive: Boolean
+
+    protected abstract fun onClick()
+
     init {
         isOpaque = false
-        toolTipText = "Send (Enter)"
         addMouseListener(object : MouseAdapter() {
             override fun mouseEntered(event: MouseEvent) = animateHover(1.0)
 
@@ -454,7 +587,7 @@ private class SendButton(private val onPress: () -> Unit) : JComponent() {
 
             override fun mouseReleased(event: MouseEvent) {
                 animatePress(0.0)
-                if (look != SendLook.DISABLED && contains(event.point)) onPress()
+                if (isActive && contains(event.point)) onClick()
             }
         })
     }
@@ -471,16 +604,81 @@ private class SendButton(private val onPress: () -> Unit) : JComponent() {
         pressTween = Motion.run(PRESS_MILLIS, { progress -> pressMix = from + (target - from) * progress; repaint() })
     }
 
-    override fun getPreferredSize(): Dimension = Dimension(JBUI.scale(SEND_DIAMETER), JBUI.scale(SEND_DIAMETER))
+    protected fun pressInset(): Int = (width * 0.07 * pressMix).toInt()
+
+    override fun getPreferredSize(): Dimension = Dimension(JBUI.scale(BUTTON_DIAMETER), JBUI.scale(BUTTON_DIAMETER))
 
     override fun getMinimumSize(): Dimension = preferredSize
 
     override fun getMaximumSize(): Dimension = preferredSize
+}
+
+/** The plus that opens the file picker. It has no fill until the pointer is over it, so it stays out of the way of the text. */
+private class AttachButton(private val onPress: () -> Unit) : RoundButton() {
+
+    var usable: Boolean = true
+        set(value) {
+            if (field == value) return
+            field = value
+            cursor = Cursor.getPredefinedCursor(if (value) Cursor.HAND_CURSOR else Cursor.DEFAULT_CURSOR)
+            repaint()
+        }
+
+    override val isActive: Boolean get() = usable
+
+    init {
+        toolTipText = "Attach files or images"
+        cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+    }
+
+    override fun onClick() = onPress()
 
     override fun paintComponent(graphics: Graphics) {
         val canvas = Ui.antialiased(graphics.create())
         try {
-            val shrink = (width * 0.07 * pressMix).toInt()
+            val shrink = pressInset()
+            val diameter = width - shrink * 2
+            if (usable && hoverMix > 0) {
+                canvas.color = ColorUtil.withAlpha(Ui.TRACK, hoverMix)
+                canvas.fillOval(shrink, shrink, diameter, diameter)
+            }
+            canvas.color = if (usable) ColorUtil.mix(Ui.inkMuted, Ui.ink, hoverMix) else ColorUtil.withAlpha(Ui.inkMuted, 0.5)
+            canvas.stroke = BasicStroke(JBUI.scale(1).toFloat() * 1.6f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+            val reach = JBUI.scale(5)
+            canvas.drawLine(width / 2 - reach, height / 2, width / 2 + reach, height / 2)
+            canvas.drawLine(width / 2, height / 2 - reach, width / 2, height / 2 + reach)
+        } finally {
+            canvas.dispose()
+        }
+    }
+}
+
+/**
+ * The send button, which becomes a stop button while Claude is working and there is nothing typed
+ * to send.
+ */
+private class SendButton(private val onPress: () -> Unit) : RoundButton() {
+
+    var look: SendLook = SendLook.DISABLED
+        set(value) {
+            if (field == value) return
+            field = value
+            cursor = Cursor.getPredefinedCursor(if (value == SendLook.DISABLED) Cursor.DEFAULT_CURSOR else Cursor.HAND_CURSOR)
+            repaint()
+        }
+
+    override val isActive: Boolean get() = look != SendLook.DISABLED
+
+    init {
+        toolTipText = "Send (Enter)"
+    }
+
+    override fun onClick() = onPress()
+
+    override fun paintComponent(graphics: Graphics) {
+        val canvas = Ui.antialiased(graphics.create())
+        try {
+            val shrink = pressInset()
             val diameter = width - shrink * 2
             val base: Color = if (look == SendLook.DISABLED) Ui.TRACK else Ui.ACCENT
             canvas.color = if (look == SendLook.DISABLED) base else ColorUtil.mix(base, Color.WHITE, 0.14 * hoverMix)

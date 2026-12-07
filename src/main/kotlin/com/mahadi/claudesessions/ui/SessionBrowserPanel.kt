@@ -41,12 +41,14 @@ import com.mahadi.claudesessions.SessionTags
 import com.mahadi.claudesessions.model.ClaudeSession
 import java.awt.BorderLayout
 import java.awt.Color
+import java.awt.Cursor
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.FontMetrics
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.GridBagLayout
+import java.awt.Point
 import java.awt.datatransfer.StringSelection
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
@@ -63,7 +65,10 @@ import javax.swing.JPopupMenu
 import javax.swing.JRadioButtonMenuItem
 import javax.swing.JScrollPane
 import javax.swing.JTree
+import javax.swing.SwingUtilities
 import javax.swing.Timer
+import javax.swing.event.TreeExpansionEvent
+import javax.swing.event.TreeExpansionListener
 import javax.swing.tree.TreeCellRenderer
 import javax.swing.event.DocumentEvent
 import javax.swing.tree.DefaultMutableTreeNode
@@ -132,6 +137,7 @@ class SessionBrowserPanel(
     private val treeModel = DefaultTreeModel(rootNode)
     private val tree = Tree(treeModel)
     private val cellRenderer = SessionRowRenderer()
+    private val treeScroll = JBScrollPane(tree)
     private val searchField = SearchTextField()
     private val searchEverythingToggle = ToggleChip("All") { onSearchChanged() }.apply {
         toolTipText = "Search everything, including the text of every message (slower). " +
@@ -159,7 +165,7 @@ class SessionBrowserPanel(
         background = UIUtil.getPanelBackground()
         add(buildToolbar(), BorderLayout.NORTH)
         configureTree()
-        add(JBScrollPane(tree), BorderLayout.CENTER)
+        add(treeScroll, BorderLayout.CENTER)
         reload()
         applyAutoRefreshSetting()
         upgradeMcpIfStale()
@@ -313,6 +319,66 @@ class SessionBrowserPanel(
                 if (event.keyCode == KeyEvent.VK_ENTER) selectedSession()?.let(::openTranscript)
             }
         })
+
+        installRowFeedback()
+    }
+
+    /**
+     * The row under the pointer is tinted and, over the play disc, the disc fills green and the
+     * cursor becomes a hand, so a click on it is promised before it is made. Pressing it shrinks it a
+     * little. None of this animates: a list is moved over hundreds of times a day, and a tint that
+     * fades in is a tint that arrives late.
+     *
+     * Rows are addressed by index, which means scrolling or rebuilding the list moves the content
+     * out from under a stationary pointer without any mouse event, so those recompute it.
+     */
+    private fun installRowFeedback() {
+        tree.addMouseMotionListener(object : MouseAdapter() {
+            override fun mouseMoved(event: MouseEvent) = updateHover(event.point)
+        })
+        tree.addMouseListener(object : MouseAdapter() {
+            override fun mouseExited(event: MouseEvent) {
+                updateHover(null)
+                setPressedRow(-1)
+            }
+
+            override fun mousePressed(event: MouseEvent) {
+                if (SwingUtilities.isLeftMouseButton(event) && resumableSessionAt(event.point) != null) {
+                    setPressedRow(tree.getRowForLocation(event.x, event.y))
+                }
+            }
+
+            override fun mouseReleased(event: MouseEvent) = setPressedRow(-1)
+        })
+        treeScroll.verticalScrollBar.addAdjustmentListener { updateHover(tree.mousePosition) }
+        tree.addTreeExpansionListener(object : TreeExpansionListener {
+            override fun treeExpanded(event: TreeExpansionEvent) = updateHover(tree.mousePosition)
+
+            override fun treeCollapsed(event: TreeExpansionEvent) = updateHover(tree.mousePosition)
+        })
+    }
+
+    private fun updateHover(point: Point?) {
+        val row = point?.let { tree.getRowForLocation(it.x, it.y) } ?: -1
+        val overResume = row >= 0 && point != null && resumableSessionAt(point) != null
+        tree.cursor = Cursor.getPredefinedCursor(if (overResume) Cursor.HAND_CURSOR else Cursor.DEFAULT_CURSOR)
+        if (row == cellRenderer.hoveredRow && overResume == cellRenderer.resumeHovered) return
+        repaintRow(cellRenderer.hoveredRow)
+        cellRenderer.hoveredRow = row
+        cellRenderer.resumeHovered = overResume
+        repaintRow(row)
+    }
+
+    private fun setPressedRow(row: Int) {
+        if (row == cellRenderer.pressedRow) return
+        repaintRow(cellRenderer.pressedRow)
+        cellRenderer.pressedRow = row
+        repaintRow(row)
+    }
+
+    private fun repaintRow(row: Int) {
+        if (row < 0) return
+        tree.getRowBounds(row)?.let { bounds -> tree.repaint(0, bounds.y, tree.width, bounds.height) }
     }
 
     private fun maybeShowPopup(event: MouseEvent) {
@@ -497,14 +563,15 @@ class SessionBrowserPanel(
      * the arrow.
      */
     private fun handleInlineResumeClick(event: MouseEvent) {
-        val path = tree.getPathForLocation(event.x, event.y) ?: return
-        val node = path.lastPathComponent as? DefaultMutableTreeNode ?: return
-        val session = node.userObject as? ClaudeSession ?: return
-        val bounds = tree.getPathBounds(path) ?: return
+        resumableSessionAt(event.point)?.let { session -> SessionResumer.resume(project, session) }
+    }
 
-        if (event.x - bounds.x <= resumeZoneWidth()) {
-            SessionResumer.resume(project, session)
-        }
+    /** The session whose play disc is at [point], or null when the point is anywhere else. */
+    private fun resumableSessionAt(point: Point): ClaudeSession? {
+        val path = tree.getPathForLocation(point.x, point.y) ?: return null
+        val session = (path.lastPathComponent as? DefaultMutableTreeNode)?.userObject as? ClaudeSession ?: return null
+        val bounds = tree.getPathBounds(path) ?: return null
+        return session.takeIf { point.x - bounds.x <= resumeZoneWidth() }
     }
 
     private fun buildContextMenu(sessions: List<ClaudeSession>): JPopupMenu {
@@ -814,6 +881,7 @@ class SessionBrowserPanel(
             rootNode.childCount > 0 -> tree.expandPath(TreePath(arrayOf<Any>(rootNode, rootNode.getChildAt(0))))
         }
         restoreSelection(selectedIds)
+        updateHover(tree.mousePosition)
     }
 
     /** Whether each project group is open, by its path, or null when there is no list yet to remember. */
@@ -883,6 +951,14 @@ internal class SessionRowRenderer : JComponent(), TreeCellRenderer {
     private var active = false
     private var isSelected = false
     private var hasTreeFocus = false
+    private var isHovered = false
+    private var resumeHighlighted = false
+    private var resumePressed = false
+
+    /** Set by the panel as the pointer moves: the row under it, and whether it is over that row's play disc. */
+    var hoveredRow = -1
+    var resumeHovered = false
+    var pressedRow = -1
 
     override fun getTreeCellRendererComponent(
         tree: JTree,
@@ -895,6 +971,9 @@ internal class SessionRowRenderer : JComponent(), TreeCellRenderer {
     ): JComponent {
         isSelected = selected
         hasTreeFocus = tree.hasFocus()
+        isHovered = !selected && row == hoveredRow
+        resumeHighlighted = row == hoveredRow && resumeHovered
+        resumePressed = row == pressedRow
         group = null
         session = null
         tags = emptyList()
@@ -930,8 +1009,8 @@ internal class SessionRowRenderer : JComponent(), TreeCellRenderer {
     override fun paintComponent(graphics: Graphics) {
         val canvas = Ui.antialiased(graphics.create())
         try {
-            if (isSelected) {
-                canvas.color = UIUtil.getTreeSelectionBackground(hasTreeFocus)
+            if (isSelected || isHovered) {
+                canvas.color = if (isSelected) UIUtil.getTreeSelectionBackground(hasTreeFocus) else Ui.HOVER_WASH
                 canvas.fillRoundRect(0, 0, width, height, JBUI.scale(6), JBUI.scale(6))
             }
             group?.let { paintGroup(canvas, it) }
@@ -1021,7 +1100,7 @@ internal class SessionRowRenderer : JComponent(), TreeCellRenderer {
      * read as an artefact.
      */
     private fun paintRowDivider(canvas: Graphics2D, left: Int) {
-        if (isSelected) return
+        if (isSelected || isHovered) return
         canvas.color = Ui.HAIRLINE
         canvas.fillRect(left, height - 1, width - left - JBUI.scale(4), 1)
     }
@@ -1156,14 +1235,19 @@ internal class SessionRowRenderer : JComponent(), TreeCellRenderer {
      * across both text lines.
      */
     private fun paintResumeButton(canvas: Graphics2D) {
-        val diameter = JBUI.scale(18)
-        val left = JBUI.scale(1)
+        val full = JBUI.scale(18)
+        val diameter = if (resumePressed) full - JBUI.scale(3) else full
+        val left = JBUI.scale(1) + (full - diameter) / 2
         val top = (height - diameter) / 2
 
-        canvas.color = if (isSelected) selectedChipSurface() else Ui.CHIP_SURFACE
+        canvas.color = when {
+            resumeHighlighted -> ColorUtil.withAlpha(if (isSelected) primaryInk() else Ui.GOOD, if (isSelected) 0.30 else 0.22)
+            isSelected -> selectedChipSurface()
+            else -> Ui.CHIP_SURFACE
+        }
         canvas.fillOval(left, top, diameter, diameter)
 
-        val size = JBUI.scale(8)
+        val size = diameter * 8 / 18
         val glyphLeft = left + (diameter - size) / 2 + JBUI.scale(1)
         val glyphTop = top + (diameter - size) / 2
         canvas.color = if (isSelected) primaryInk() else Ui.GOOD

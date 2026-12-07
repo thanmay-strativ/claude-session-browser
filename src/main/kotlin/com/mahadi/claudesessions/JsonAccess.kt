@@ -26,6 +26,11 @@ internal fun JsonObject.objectOrNull(key: String): JsonObject? {
     return if (element.isJsonObject) element.asJsonObject else null
 }
 
+internal fun JsonObject.doubleOrNull(key: String): Double? {
+    val element: JsonElement = get(key) ?: return null
+    return if (element.isJsonPrimitive && element.asJsonPrimitive.isNumber) element.asDouble else null
+}
+
 internal fun JsonObject.longOrZero(key: String): Long {
     val element: JsonElement = get(key) ?: return 0L
     return if (element.isJsonPrimitive && element.asJsonPrimitive.isNumber) element.asLong else 0L

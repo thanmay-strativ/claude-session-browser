@@ -51,13 +51,17 @@ build.gradle.kts                 version, IntelliJ platform deps, MCP bundling t
 updatePlugins.xml                 custom repository descriptor for in-IDE auto-update (§5)
 src/main/resources/META-INF/plugin.xml   description + change-notes (bump with the version)
 src/main/kotlin/com/mahadi/claudesessions/
-  ui/SessionBrowserPanel.kt      1195  tool window: toolbar, tree, painted row renderer, context menu, New session
+  ui/SessionBrowserPanel.kt      1279  tool window: toolbar, tree, painted row renderer (hover and press feedback), context menu, New session
   ui/StatsView.kt                 664  stats dialog + all chart components
   ui/SessionSettingsDialog.kt     349  environment (account) editor
-  ui/DesignSystem.kt              848  validated palette, Card, Chip, ActionChip, OverflowRowLayout, StatTile, bar primitives
-  ui/TranscriptView.kt            908  the conversation tab: header, search, follows the file, drives the chat process
-  ui/TranscriptRows.kt            747  every row: message cards, one-line tool rows, diffs, permission card
-  ui/ChatInputBar.kt              552  reply box, send/stop button, model/effort/mode pickers, jump-to-latest pill
+  ui/DesignSystem.kt              854  validated palette, Card, Chip, ActionChip, OverflowRowLayout, StatTile, bar primitives
+  ui/TranscriptView.kt            942  the conversation tab: header, search, follows the file, drives the chat process
+  ui/TranscriptRows.kt            821  every row: message cards (with image thumbnails), one-line tool rows, diffs, permission card
+  ui/ChatInputBar.kt              750  reply box, send/stop and attach buttons, model/effort/mode pickers, the status line under it, jump-to-latest pill
+  ui/ChatAttachmentUi.kt          241  paste/drop handler, wrapping tray layout, attachment chip
+  ChatAttachments.kt              151  pasted and picked images/files -> content blocks; shrinking; previews from a transcript
+  ChatStatus.kt                    96  wording of the status line, rate-limit cache, remembered context windows
+  ModelNames.kt                    47  claude-sonnet-5-5 -> "Sonnet 5.5", the models the picker offers
   ui/TranscriptText.kt            248  wrapped prose and code panes
   ui/Markdown.kt                  248  Markdown subset to blocks and HTML
   ui/Motion.kt                     48  the few animations, in one place, switchable off for tests
@@ -66,10 +70,10 @@ src/main/kotlin/com/mahadi/claudesessions/
   UsageStatsService.kt            189  per-account usage from transcripts (14-day window)
   SessionResumer.kt               182  opens claude --resume in a terminal tab
   ClaudeSessionScanner.kt         190  transcript -> ClaudeSession list, remembers files that did not change
-  ClaudeChatProcess.kt            278  the headless claude process behind the reply box
+  ClaudeChatProcess.kt            319  the headless claude process behind the reply box
   TranscriptTail.kt                78  follows a growing transcript, parsing only whole new lines
   NewSession.kt                    40  a session id and transcript path before the file exists
-  ClaudeTranscriptReader.kt       264  one transcript line -> TranscriptEntry list (+ model, mode, context size)
+  ClaudeTranscriptReader.kt       344  one transcript line -> TranscriptEntry list (+ model, mode, context size)
   CacheStatsService.kt            108  reads the Python CLI's JSON stats
   McpRegistrationService.kt       105  claude mcp add/remove, per-account config file
   SessionTags.kt                   80  derived (automatic) tags
@@ -149,7 +153,29 @@ so a session running in a terminal appears here as it happens.
 
 - Enter sends, Shift+Enter is a new line, Esc stops the turn, Up and Down walk earlier prompts.
   Under the box: model, effort and permission-mode pickers (remembered across sessions; "Session
-  default" passes no flag), the context size read from the transcript, and the branch.
+  default" passes no flag). The model picker passes an explicit id such as `claude-sonnet-5-5`, so
+  the label and what runs cannot disagree; the list is in `ModelNames.CHOICES` and needs a row when a
+  model ships. A saved `opus`/`sonnet`/`haiku` from 1.3.0 is migrated to the listed model.
+- **Attachments.** `AttachmentTransferHandler` wraps the text area's own handler: a copied image
+  (only when no text is on the clipboard too) or a file list becomes an attachment, anything else
+  pastes as before. The same handler on the surface accepts drops. Images are scaled to 1568px on the
+  long side and sent as `{"type":"image","source":{"type":"base64",...}}` blocks followed by a text
+  block (JPEG when the PNG would be over 3.5 MB; the API limit is 5 MB). Other files are sent as
+  `@/abs/path` lines in the text, which Claude reads with its own tools (spaces in the path work).
+  Max 10 per message. Claude Code stores the image inline in the user line plus an `isMeta` line
+  `[Image: source: ...]`, which the reader skips; the reader keeps a small copy for the card.
+- **The status line under the box** mirrors the Claude Code status line. Sources: context used is
+  the last turn's usage in the transcript, the window is `result.modelUsage[model].contextWindow`
+  (remembered per model, so it shows before the first reply of a session); 5h and 7d come from
+  `rate_limit_event.rate_limit_info.unifiedWindows` (fraction used and reset time), which Claude
+  Code only sends while answering, so the last report is kept in settings and a window whose reset
+  time has passed is hidden; tool calls are the `tool_use` blocks in the transcript; "up" is time
+  since the first entry. Warning colour from 50%, danger from 80%, as in the terminal. The 5h/7d
+  figures exist only for subscription logins. The line drops its last items first when narrow.
+- **Shell commands.** A `!` command is stored as user lines wrapped in `<bash-input>` and
+  `<bash-stdout>`/`<bash-stderr>` (HTML-escaped); the output line's `parentUuid` is the command
+  line's `uuid`. The reader turns them into a Bash tool row and its result, which keeps them out of
+  "YOU" cards, the Worked-for time and the tool count.
 - Backend: one `claude -p --input-format stream-json --output-format stream-json --verbose
   --include-partial-messages --permission-prompt-tool stdio` process per tab, started on the first
   message with `--resume <id>`, or `--session-id <uuid>` for a new session, under the account's
@@ -565,9 +591,11 @@ cards, the Jump pill, and the session list rows. `./gradlew test` runs it all.
   call, `FileEditorManager.openFile(VirtualFile, boolean)` in `SessionBrowserPanel.openTranscript`,
   and a note that `until-build 299.*` is not a real build number (left as it is, on purpose). Not
   verified against 242 to 251, the lower end of the declared range.
-- **The headless chat process** is covered by `ClaudeChatProcessLiveTest`, which sends one tiny
-  prompt to the real CLI and checks the reply lands where `NewSession` said it would. It spends a few
-  tokens, so it only runs with `CLAUDE_LIVE_TEST=1`.
+- **The headless chat process** is covered by `ClaudeChatProcessLiveTest`, which sends a tiny text
+  prompt and then a red square as an image block to the real CLI (model picked by full id), and
+  checks the reply lands where `NewSession` said it would, that the model saw the image, that the
+  stored image reads back, and that a context window arrives. It spends a few tokens, so it only
+  runs with `CLAUDE_LIVE_TEST=1`.
 
 - **Palette** — run through an OKLCH validator, not eyeballed. Numbers in §4.
 - **Per-account scoping** — proven on a copy of the real 73MB cache: migration attributed
@@ -660,6 +688,11 @@ the most-revisited single file appeared in 57 sessions.
   in plain text, and the card says so.
 - **Replying needs the session's folder.** If the original working directory is gone, `claude
   --resume` cannot find the session from the fallback directory and the note shows its error.
+- **Pasting an image is tested with Swing's own transfer API, not with a real clipboard in a real
+  IDE.** A copied image arrives as `DataFlavor.imageFlavor` there; if some IDE build routes ⌘V
+  around the text area's `TransferHandler`, the paste would fall through to the text path.
+- **The usage figures cannot be had before the first reply.** Claude Code sends them with an
+  answer, not at start-up, so a brand new install shows none until the first message.
 - **Motion ignores the OS "reduce motion" setting.** The few animations (input growth, the Jump
   pill, the send button press) are all under 150ms and can be disabled with `Motion.enabled`.
 - **The panel's own changes (Active marker, New session menu, refresh keeping its view) are covered

@@ -26,7 +26,12 @@ data class TranscriptEntry(
     val edits: List<FileEdit> = emptyList(),
     val isError: Boolean = false,
     val thinkingMillis: Long? = null,
-)
+    /** Pictures that came with a person's message, as small copies to draw. */
+    val images: List<EntryImage> = emptyList(),
+) {
+    /** A command the person ran themselves with `!`, as opposed to a tool call Claude made. */
+    val isShellCommand: Boolean get() = toolUseId?.startsWith(SHELL_ID_PREFIX) == true
+}
 
 /** What a transcript says about the session itself, as opposed to any one message. */
 data class TranscriptMeta(
@@ -51,6 +56,7 @@ private const val TOOL_RESULT_LIMIT = 4000
 private const val DETAIL_LIMIT = 6000
 private const val EDIT_LIMIT = 6000
 private const val SUMMARY_LIMIT = 200
+private const val SHELL_ID_PREFIX = "shell:"
 
 /**
  * The file changes a tool call describes, for tools that change files: Edit and MultiEdit carry the
@@ -137,17 +143,31 @@ class ClaudeTranscriptReader {
 
         if (content.isJsonPrimitive) {
             val text = content.asString.trim()
-            if (text.isNotEmpty() && !isNoise(text)) out.add(TranscriptEntry(roleKind, text, timestampMillis = timestamp))
+            val shell = shellEntryOf(text, line, timestamp)
+            if (shell != null) {
+                out.add(shell)
+            } else if (text.isNotEmpty() && !isNoise(text)) {
+                out.add(TranscriptEntry(roleKind, text, timestampMillis = timestamp))
+            }
             return
         }
         if (!content.isJsonArray) return
 
+        val firstIndex = out.size
+        val images = ArrayList<EntryImage>()
         for (element in content.asJsonArray) {
             val block = element as? JsonObject ?: continue
             when (block.stringOrNull("type")) {
-                "text" -> block.stringOrNull("text")?.trim()
-                    ?.takeIf { it.isNotEmpty() && !isNoise(it) }
-                    ?.let { out.add(TranscriptEntry(roleKind, it, timestampMillis = timestamp)) }
+                "image" -> imageOf(block)?.let(images::add)
+
+                "text" -> block.stringOrNull("text")?.trim()?.let { text ->
+                    val shell = shellEntryOf(text, line, timestamp)
+                    if (shell != null) {
+                        out.add(shell)
+                    } else if (text.isNotEmpty() && !isNoise(text)) {
+                        out.add(TranscriptEntry(roleKind, text, timestampMillis = timestamp))
+                    }
+                }
 
                 "thinking" -> block.stringOrNull("thinking")?.trim()
                     ?.takeIf { it.isNotEmpty() }
@@ -160,6 +180,24 @@ class ClaudeTranscriptReader {
 
                 "tool_result" -> toolResultEntry(block, timestamp)?.let(out::add)
             }
+        }
+        if (images.isNotEmpty() && roleKind == EntryKind.USER) attachImages(images, firstIndex, timestamp, out)
+    }
+
+    private fun imageOf(block: JsonObject): EntryImage? {
+        val source = block.objectOrNull("source") ?: return null
+        if (source.stringOrNull("type") != "base64") return null
+        val data = source.stringOrNull("data") ?: return null
+        return EntryImage(source.stringOrNull("media_type").orEmpty(), ChatAttachments.previewOf(data))
+    }
+
+    /** Pictures ride on the message's own text; a message of only pictures gets an entry with no text. */
+    private fun attachImages(images: List<EntryImage>, firstIndex: Int, timestamp: Long?, out: MutableList<TranscriptEntry>) {
+        val textIndex = (firstIndex until out.size).firstOrNull { out[it].kind == EntryKind.USER }
+        if (textIndex != null) {
+            out[textIndex] = out[textIndex].copy(images = images)
+        } else {
+            out.add(TranscriptEntry(EntryKind.USER, "", timestampMillis = timestamp, images = images))
         }
     }
 
@@ -189,6 +227,48 @@ class ClaudeTranscriptReader {
             isError = block.booleanOrNull("is_error") == true,
         )
     }
+
+    /**
+     * A command the person ran themselves with `!` in the terminal. Claude Code saves it as two
+     * user messages, the command and then its output, wrapped in tags. They are shown as a quiet
+     * Bash row with its output rather than as two things "you" said. The output line's parent is the
+     * command line, which is how the two find each other again.
+     */
+    private fun shellEntryOf(text: String, line: JsonObject, timestamp: Long?): TranscriptEntry? {
+        if (text.startsWith("<bash-input>")) {
+            val command = unescapeShell(shellTagBody(text, "bash-input")).trim()
+            return TranscriptEntry(
+                kind = EntryKind.TOOL_USE,
+                text = "Bash: ${command.lineSequence().firstOrNull().orEmpty().take(SUMMARY_LIMIT)}",
+                toolName = "Bash",
+                timestampMillis = timestamp,
+                toolUseId = "$SHELL_ID_PREFIX${line.stringOrNull("uuid")}",
+                detail = command.take(DETAIL_LIMIT),
+            )
+        }
+        if (text.startsWith("<bash-stdout>")) {
+            val output = listOf("bash-stdout", "bash-stderr")
+                .map { unescapeShell(shellTagBody(text, it)).trim() }
+                .filter { it.isNotEmpty() }
+                .joinToString("\n")
+                .ifEmpty { "(no output)" }
+            return TranscriptEntry(
+                kind = EntryKind.TOOL_RESULT,
+                text = output.take(TOOL_RESULT_LIMIT),
+                truncated = output.length > TOOL_RESULT_LIMIT,
+                timestampMillis = timestamp,
+                toolUseId = "$SHELL_ID_PREFIX${line.stringOrNull("parentUuid")}",
+            )
+        }
+        return null
+    }
+
+    private fun shellTagBody(text: String, tag: String): String =
+        Regex("<$tag>(.*?)</$tag>", RegexOption.DOT_MATCHES_ALL).find(text)?.groupValues?.get(1).orEmpty()
+
+    /** Claude Code escapes the angle brackets and ampersands in what it stores, so `->` arrives as `-&gt;`. */
+    private fun unescapeShell(text: String): String =
+        text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
 
     private fun isNoise(text: String): Boolean {
         val head = text.trimStart()

@@ -4,7 +4,11 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import com.mahadi.claudesessions.ContextWindows
 import com.mahadi.claudesessions.PermissionRequest
+import com.mahadi.claudesessions.RateLimitCache
+import com.mahadi.claudesessions.RateLimits
+import com.mahadi.claudesessions.RateWindow
 import com.mahadi.claudesessions.TranscriptFixtures
 import com.mahadi.claudesessions.TranscriptMeta
 import java.awt.Component
@@ -65,24 +69,59 @@ class TranscriptSnapshotTest : BasePlatformTestCase() {
     }
 
     fun testInputBarStates() {
+        val now = System.currentTimeMillis()
+        ContextWindows.remember("claude-sonnet-5-5", 1_000_000)
+        RateLimitCache.update(RateLimits(RateWindow(0.29, now / 1000 + 53 * 60), RateWindow(0.47, now / 1000 + 28 * 3600)))
+
         val bar = ChatInputBar(object : ChatInputBar.Listener {
-            override fun onSend(text: String) {}
+            override fun onSend(text: String, attachments: List<com.mahadi.claudesessions.ChatAttachment>) {}
 
             override fun onStop() {}
 
             override fun onOverrideBlock() {}
         })
-        bar.setMeta(TranscriptMeta(model = "claude-sonnet-5-5", permissionMode = "acceptEdits", effort = "xhigh", contextTokens = 184_200), "feature/PROJ-1234-retry-fix")
-        SnapshotSupport.render(JPanel(java.awt.BorderLayout()).apply { add(bar, java.awt.BorderLayout.SOUTH) }, 900, 140, "input-idle")
+        bar.setMeta(TranscriptMeta(model = "claude-sonnet-5-5", permissionMode = "acceptEdits", effort = "xhigh", contextTokens = 353_000), "feature/PROJ-1234-retry-fix")
+        bar.setActivity(232, now - 82 * 60_000L, System.getProperty("user.home") + "/Documents/claude-session-browser")
+        SnapshotSupport.render(JPanel(java.awt.BorderLayout()).apply { add(bar, java.awt.BorderLayout.SOUTH) }, 900, 170, "input-idle")
 
         bar.setRunning(true, "Running Bash  ·  0:42")
-        SnapshotSupport.render(JPanel(java.awt.BorderLayout()).apply { add(bar, java.awt.BorderLayout.SOUTH) }, 900, 140, "input-running")
+        SnapshotSupport.render(JPanel(java.awt.BorderLayout()).apply { add(bar, java.awt.BorderLayout.SOUTH) }, 900, 170, "input-running")
 
         bar.setRunning(false, null)
         bar.setBlocked("Active in another window. Replying here could mix the two conversations up.")
-        SnapshotSupport.render(JPanel(java.awt.BorderLayout()).apply { add(bar, java.awt.BorderLayout.SOUTH) }, 900, 140, "input-blocked")
+        SnapshotSupport.render(JPanel(java.awt.BorderLayout()).apply { add(bar, java.awt.BorderLayout.SOUTH) }, 900, 170, "input-blocked")
 
-        SnapshotSupport.render(JPanel(java.awt.BorderLayout()).apply { add(bar, java.awt.BorderLayout.SOUTH) }, 420, 160, "input-narrow")
+        SnapshotSupport.render(JPanel(java.awt.BorderLayout()).apply { add(bar, java.awt.BorderLayout.SOUTH) }, 420, 190, "input-narrow")
+    }
+
+    fun testShellCommandsAndImagesAreShownForWhatTheyAre() {
+        val image = java.awt.image.BufferedImage(240, 150, java.awt.image.BufferedImage.TYPE_INT_RGB).apply {
+            val canvas = createGraphics()
+            canvas.paint = java.awt.GradientPaint(0f, 0f, java.awt.Color(60, 120, 220), 240f, 150f, java.awt.Color(230, 90, 120))
+            canvas.fillRect(0, 0, 240, 150)
+            canvas.dispose()
+        }
+        val encoded = java.io.ByteArrayOutputStream().also { javax.imageio.ImageIO.write(image, "png", it) }.toByteArray()
+        val lines = listOf(
+            """{"type":"user","uuid":"a1","timestamp":"2026-03-04T09:00:00Z","message":{"role":"user","content":"Here is the design I mean."}}""",
+            """{"type":"user","uuid":"a2","timestamp":"2026-03-04T09:00:05Z","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"${java.util.Base64.getEncoder().encodeToString(encoded)}"}},{"type":"text","text":"Can you match this look?"}]}}""",
+            """{"type":"user","uuid":"b1","timestamp":"2026-03-04T09:01:00Z","message":{"role":"user","content":"<bash-input> cd /work/app && git push origin main</bash-input>"}}""",
+            """{"type":"user","uuid":"b2","parentUuid":"b1","timestamp":"2026-03-04T09:01:02Z","message":{"role":"user","content":"<bash-stdout>To github.com:acme/app.git\n   adc2170..ed02440  main -&gt; main</bash-stdout><bash-stderr></bash-stderr>"}}""",
+        )
+        val session = TranscriptFixtures.rawSession(Files.createTempDirectory("transcript-shell"), lines)
+        val view = TranscriptView(project, session)
+        view.setSize(1000, 900)
+        PlatformTestUtil.waitWithEventsDispatching("Transcript did not finish loading", { view.isLoaded }, 120)
+
+        val cards = all(view, MessageCard::class.java)
+        assertEquals("two messages from the person, and the shell command is not one of them", 2, cards.size)
+        assertTrue(cards.none { it.entry.text.contains("<bash") })
+        assertEquals(1, all(view, ImageThumb::class.java).size)
+        assertTrue("a command you ran yourself is not time Claude worked", all(view, WorkedRow::class.java).none { it.isVisible })
+        val shell = all(view, ToolRow::class.java).single()
+        assertEquals("Bash", shell.entry.toolName)
+        shell.toggle()
+        SnapshotSupport.render(view, 1000, 900, "transcript-shell-and-image")
     }
 
     fun testLiveAndPermissionCards() {

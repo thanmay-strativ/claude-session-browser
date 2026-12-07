@@ -19,12 +19,18 @@ import com.intellij.util.concurrency.AppExecutorUtil
 import com.intellij.util.ui.JBFont
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
+import com.mahadi.claudesessions.ChatAttachment
+import com.mahadi.claudesessions.ChatAttachments
 import com.mahadi.claudesessions.ChatListener
 import com.mahadi.claudesessions.ClaudeBinaryLocator
 import com.mahadi.claudesessions.ClaudeChatProcess
 import com.mahadi.claudesessions.ClaudeTranscriptReader
+import com.mahadi.claudesessions.ContextWindows
+import com.mahadi.claudesessions.EntryImage
 import com.mahadi.claudesessions.EntryKind
 import com.mahadi.claudesessions.PermissionRequest
+import com.mahadi.claudesessions.RateLimitCache
+import com.mahadi.claudesessions.RateLimits
 import com.mahadi.claudesessions.SessionFileTracker
 import com.mahadi.claudesessions.SessionResumer
 import com.mahadi.claudesessions.SessionTags
@@ -112,6 +118,8 @@ class TranscriptView(
 
     private var meta = TranscriptMeta()
     private val userPrompts = ArrayList<String>()
+    private var toolCalls = 0
+    private var firstEntryMillis: Long? = null
 
     private var loaded = false
     private var disposed = false
@@ -143,7 +151,7 @@ class TranscriptView(
     private var currentMatch = -1
 
     private val inputBar: ChatInputBar = ChatInputBar(object : ChatInputBar.Listener {
-        override fun onSend(text: String) = sendPrompt(text)
+        override fun onSend(text: String, attachments: List<ChatAttachment>) = sendPrompt(text, attachments)
 
         override fun onStop() = stopTurn()
 
@@ -189,7 +197,7 @@ class TranscriptView(
         add(buildConversation(), BorderLayout.CENTER)
         add(inputBar, BorderLayout.SOUTH)
 
-        inputBar.setMeta(meta, session.gitBranch)
+        showSessionFacts()
         loadAsync()
     }
 
@@ -403,7 +411,7 @@ class TranscriptView(
         if (disposed) return
         loaded = true
         inputBar.setHistory(userPrompts.toList())
-        inputBar.setMeta(meta, session.gitBranch)
+        showSessionFacts()
         if (searchField.text.isNotBlank()) applySearch()
         scrollToBottom()
         poller = AppExecutorUtil.getAppScheduledExecutorService()
@@ -440,7 +448,7 @@ class TranscriptView(
         rendered.forEach(::appendEntry)
         mergeMeta(update)
         inputBar.setHistory(userPrompts.toList())
-        inputBar.setMeta(meta, session.gitBranch)
+        showSessionFacts()
         if (turnsInFlight == 0) clearPendingPrompts()
         if (rendered.isNotEmpty()) notePossibleExternalWriter()
         afterAppend()
@@ -451,6 +459,11 @@ class TranscriptView(
         meta = meta.mergedWith(update.meta)
     }
 
+    private fun showSessionFacts() {
+        inputBar.setMeta(meta, session.gitBranch)
+        inputBar.setActivity(toolCalls, firstEntryMillis, session.projectPath)
+    }
+
     private fun resetRows() {
         messages.removeAll()
         searchableRows.clear()
@@ -459,6 +472,8 @@ class TranscriptView(
         permissionCards.clear()
         pendingPrompts.clear()
         userPrompts.clear()
+        toolCalls = 0
+        firstEntryMillis = null
         liveCard = null
         activityGroup = null
         turnFooter = null
@@ -481,6 +496,12 @@ class TranscriptView(
             placeholder = null
         }
         val entry = rendered.entry
+        if (firstEntryMillis == null) firstEntryMillis = entry.timestampMillis
+        if (entry.kind == EntryKind.TOOL_USE && !entry.isShellCommand) toolCalls++
+        if (entry.kind == EntryKind.TOOL_USE && entry.isShellCommand) {
+            activityGroup = null
+            turnFooter = null
+        }
         when (entry.kind) {
             EntryKind.USER -> addUserMessage(rendered)
             EntryKind.ASSISTANT -> {
@@ -504,7 +525,7 @@ class TranscriptView(
                 }
             }
         }
-        if (entry.kind != EntryKind.USER) {
+        if (entry.kind != EntryKind.USER && !entry.isShellCommand) {
             entry.timestampMillis?.let { turnEndMillis = it }
             updateWorkedFooter()
             if (liveCard != null) clearLive()
@@ -522,7 +543,7 @@ class TranscriptView(
         turnFooter = null
         turnStartMillis = entry.timestampMillis
         turnEndMillis = null
-        userPrompts.add(entry.text)
+        if (entry.text.isNotBlank()) userPrompts.add(entry.text)
         addRow(MessageCard(entry, rendered.blocks))
     }
 
@@ -571,8 +592,9 @@ class TranscriptView(
         afterAppend()
     }
 
-    private fun addPendingPrompt(text: String) {
-        val entry = TranscriptEntry(EntryKind.USER, text, timestampMillis = System.currentTimeMillis())
+    private fun addPendingPrompt(text: String, attachments: List<ChatAttachment>) {
+        val pictures = attachments.filterIsInstance<ChatAttachment.Picture>().map { EntryImage(it.mediaType, it.preview) }
+        val entry = TranscriptEntry(EntryKind.USER, text, timestampMillis = System.currentTimeMillis(), images = pictures)
         val card = MessageCard(entry, Markdown.parse(text))
         pendingPrompts.addLast(PendingPrompt(text, card))
         addTransient(card)
@@ -621,17 +643,17 @@ class TranscriptView(
 
     // -- talking to Claude ------------------------------------------------------------------
 
-    private fun sendPrompt(text: String) {
+    private fun sendPrompt(text: String, attachments: List<ChatAttachment>) {
         val process = ensureChat() ?: return
         lastOwnActivityMillis = System.currentTimeMillis()
-        addPendingPrompt(text)
+        addPendingPrompt(ChatAttachments.promptText(text, attachments), attachments)
         turnsInFlight++
         runningSinceMillis = runningSinceMillis ?: System.currentTimeMillis()
         currentActivity = null
         workingTimer.start()
         refreshRunning()
         stickAndScrollToBottom()
-        process.send(text)
+        process.send(ChatAttachments.contentOf(text, attachments))
     }
 
     /**
@@ -753,6 +775,16 @@ class TranscriptView(
         override fun onTurnFinished(failure: String?) = onEdt { finishTurn(failure) }
 
         override fun onExit(exitCode: Int, errorTail: String) = onEdt { handleExit(exitCode, errorTail) }
+
+        override fun onRateLimits(limits: RateLimits) {
+            RateLimitCache.update(limits)
+            onEdt { inputBar.refreshStatus() }
+        }
+
+        override fun onContextWindow(model: String, tokens: Long) {
+            ContextWindows.remember(model, tokens)
+            onEdt { inputBar.refreshStatus() }
+        }
     }
 
     // -- another window writing to the same file ----------------------------------------------

@@ -70,6 +70,12 @@ internal object Ui {
         ColorUtil.withAlpha(Color(0x0B, 0x0D, 0x12), 0.055),
         ColorUtil.withAlpha(Color(0xFF, 0xFF, 0xFF), 0.055),
     )
+
+    /** A row under the pointer: a shade, not a colour, so it reads as "this one" without competing with a selection. */
+    val HOVER_WASH: JBColor = JBColor(
+        ColorUtil.withAlpha(Color(0x0B, 0x0D, 0x12), 0.05),
+        ColorUtil.withAlpha(Color(0xFF, 0xFF, 0xFF), 0.06),
+    )
     val TRACK = JBColor(0xE8EDF5, 0x3A3D41)
     val CHIP_SURFACE = JBColor(0xEEF2F8, 0x383B41)
     val CODE_SURFACE = JBColor(0xF6F7F9, 0x2B2D30)
