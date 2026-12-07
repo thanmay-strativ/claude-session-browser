@@ -5,7 +5,7 @@ left-hand tool window, grouped by project. Open a session as a live conversation
 to it from the IDE, start a new one, resume it in a terminal tab, organise it with tags, see
 where your time actually went, and optionally let Claude search your own history.
 
-Current version: **1.4.1**. Built against IntelliJ IDEA Community 2025.2, compatible with
+Current version: **1.4.2**. Built against IntelliJ IDEA Community 2025.2, compatible with
 builds 242–299.\* (so it loads in PyCharm 2026.2, Community and Professional).
 
 ---
@@ -32,8 +32,8 @@ builds 242–299.\* (so it loads in PyCharm 2026.2, Community and Professional).
   line each; click one to see the command, the diff of an edit, or the output. Each turn ends
   with how long it took.
 - The tab **follows the session live**, including one that is running in a terminal.
-- **Reply from the box at the bottom**: Enter sends, Shift+Enter is a new line, Esc stops,
-  Up recalls an earlier prompt. Choose the model (shown with its version, like Sonnet 5.5), effort
+- **Reply from the box at the bottom**: Enter sends, Shift+Enter is a new line, Ctrl+C (or Esc)
+  stops the running turn, Up recalls an earlier prompt. Choose the model (shown with its version, like Sonnet 5.5), effort
   and permission mode beside it. **Paste an image** (⌘V), drop files on the box, or click the **paperclip**
   to open the **Context** picker: type to search the session's project files and folders, browse
   **Files** or **Folders**, pick **Global Files and Folders** for anything else on your disk, or

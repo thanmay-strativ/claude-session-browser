@@ -8,6 +8,7 @@ import com.intellij.openapi.fileChooser.FileChooserDescriptor
 import com.intellij.openapi.ide.CopyPasteManager
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.ui.popup.JBPopupFactory
+import com.intellij.openapi.util.SystemInfo
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.ui.ColorUtil
 import com.intellij.ui.SimpleTextAttributes
@@ -99,7 +100,7 @@ private data class StatusItem(val text: String, val tone: Color?, val tooltip: S
  *
  * Enter sends and Shift+Enter starts a new line, because that is what the terminal does and what
  * most chat boxes do. While Claude is working the box stays usable: a message sent then waits its
- * turn, and Esc stops the one in progress. Images pasted or dropped on the box, and files and folders
+ * turn, and Ctrl+C or Esc stops the one in progress (Enter on an empty box does nothing). Images pasted or dropped on the box, and files and folders
  * picked with the paperclip, wait above the text as small chips until the message is sent.
  */
 internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputBar>(BorderLayout()) {
@@ -152,7 +153,7 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
         verticalScrollBarPolicy = ScrollPaneConstants.VERTICAL_SCROLLBAR_NEVER
     }
 
-    private val sendButton = SendButton { submit() }
+    private val sendButton = SendButton { pressSendButton() }
     private val contextButton = ContextButton { showContextPicker() }
     private val attachmentTray = JBPanel<JBPanel<*>>(WrapRowLayout(JBUI.scale(6))).apply {
         isOpaque = false
@@ -504,6 +505,11 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
 
                     (event.keyCode == KeyEvent.VK_TAB || event.keyCode == KeyEvent.VK_RIGHT) && event.modifiersEx == 0 && takeSuggestion() -> event.consume()
 
+                    event.keyCode == KeyEvent.VK_C && isStopChord(event) -> {
+                        listener.onStop()
+                        event.consume()
+                    }
+
                     event.keyCode == KeyEvent.VK_ESCAPE && running -> {
                         listener.onStop()
                         event.consume()
@@ -525,6 +531,11 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
         })
     }
 
+    /** Ctrl+C while Claude is working. Off the Mac, Ctrl+C is Copy, so it only stops when no text is selected to copy. */
+    private fun isStopChord(event: KeyEvent): Boolean =
+        running && event.isControlDown && !event.isMetaDown && !event.isAltDown && !event.isShiftDown &&
+            (SystemInfo.isMac || textArea.selectedText == null)
+
     private fun caretOnFirstLine(): Boolean = textArea.getLineOfOffset(textArea.caretPosition) == 0
 
     private fun caretOnLastLine(): Boolean =
@@ -545,12 +556,16 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
         return true
     }
 
+    /** A click on the round button stops the turn while it shows the stop square, and sends otherwise. The Enter key only ever sends. */
+    private fun pressSendButton() {
+        if (sendButton.look == SendLook.STOP) listener.onStop() else submit()
+    }
+
     private fun submit() {
         val text = textArea.text.trim()
         val nothingToSend = text.isEmpty() && attachments.isEmpty()
         when {
             blockedReason != null -> return
-            nothingToSend && running -> listener.onStop()
             nothingToSend -> return
             else -> {
                 historyIndex = -1
@@ -775,6 +790,7 @@ private class SendButton(private val onPress: () -> Unit) : RoundButton() {
             if (field == value) return
             field = value
             cursor = Cursor.getPredefinedCursor(if (value == SendLook.DISABLED) Cursor.DEFAULT_CURSOR else Cursor.HAND_CURSOR)
+            toolTipText = if (value == SendLook.STOP) "Stop (Ctrl+C)" else "Send (Enter)"
             repaint()
         }
 

@@ -57,7 +57,7 @@ src/main/kotlin/com/mahadi/claudesessions/
   ui/DesignSystem.kt              854  validated palette, Card, Chip, ActionChip, OverflowRowLayout, StatTile, bar primitives
   ui/TranscriptView.kt            973  the conversation tab: header, search, follows the file, drives the chat process
   ui/TranscriptRows.kt            821  every row: message cards (with image thumbnails), one-line tool rows, diffs, permission card
-  ui/ChatInputBar.kt              861  reply box, send/stop and paperclip buttons, the Cmd+V action, the suggested next prompt, model/effort/mode pickers, the status line under it, jump-to-latest pill
+  ui/ChatInputBar.kt              877  reply box, send/stop and paperclip buttons, the Cmd+V action, the suggested next prompt, model/effort/mode pickers, the status line under it, jump-to-latest pill
   ui/ChatAttachmentUi.kt          279  what a clipboard/drop holds (`ClipboardAttachments`), paste/drop handler, wrapping tray layout, attachment chip
   ui/ContextPickerUi.kt           454  the Context popup the paperclip opens: search box, Files/Folders lists, Global, Add All Open Files
   ProjectFiles.kt                 113  the session folder's files and folders (git's own list, or a walk) and the search over them
@@ -154,7 +154,10 @@ so a session running in a terminal appears here as it happens.
 
 **Replying (`ChatInputBar`, at the bottom of the tab)**
 
-- Enter sends, Shift+Enter is a new line, Esc stops the turn, Up and Down walk earlier prompts.
+- Enter sends, Shift+Enter is a new line, Up and Down walk earlier prompts. **Stopping a turn** is Ctrl+C
+  (`isStopChord`: running, Control only, and off the Mac only when no text is selected, because Ctrl+C is
+  Copy there), Esc, or a click on the round button while it shows the stop square (`pressSendButton`).
+  Enter never stops: on an empty box it does nothing, so a stray Enter cannot cut a turn short.
   Under the box: model, effort and permission-mode pickers (remembered across sessions; "Session
   default" passes no flag). The model picker passes an explicit id such as `claude-sonnet-5-5`, so
   the label and what runs cannot disagree; the list is in `ModelNames.CHOICES` and needs a row when a
@@ -374,7 +377,7 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21     # JVM 21 is required
 ### Install into the running IDE
 
 ```bash
-# use the folder named after the PyCharm you run (PyCharm2026.3 as of 1.4.1)
+# use the folder named after the PyCharm you run (PyCharm2026.3 as of 1.4.2)
 PLUGINS="$HOME/Library/Application Support/JetBrains/PyCharm2026.3/plugins"
 rm -rf "$PLUGINS/claude-session-browser"
 unzip -q -o build/distributions/claude-session-browser-<version>.zip -d "$PLUGINS"
@@ -476,7 +479,7 @@ Verifier directly instead. Download `verifier-cli-<version>-all.jar` from Maven 
 **one line**:
 
 ```bash
-java -jar verifier-cli-1.411-all.jar check-plugin build/distributions/claude-session-browser-1.4.1.zip \
+java -jar verifier-cli-1.411-all.jar check-plugin build/distributions/claude-session-browser-1.4.2.zip \
   /Applications/PyCharm.app/Contents -verification-reports-dir /tmp/verifier-reports
 ```
 
@@ -553,6 +556,7 @@ itself. `since-build`/`until-build` in the descriptor should track `build.gradle
 | 1.3.0 | **Conversation tab**: reply box (send, stop, history, model/effort/mode pickers) over a headless `claude -p` stream-json process; live follow of the transcript file; inline Allow/Deny cards; one-line tool rows, diffs, "Worked for"; Jump to latest; search highlighting; "+ New session"; list shows Active sessions, refreshes every 10s keeping its expansion and selection, and re-reads only changed files; tab dispose now stops its timers and process; headless snapshot test harness |
 | 1.4.0 | **Attachments and a status line**: paste a copied image (Cmd+V), drop files, or use `+` in the reply box (images sent as image blocks, other files as an `@path` Claude reads, up to 10); model chip and dropdown show versions (`ModelNames`); line under the box with context used/window, 5h and 7d usage from `rate_limit_event`, tool calls, uptime, folder and branch (`ChatStatus`); `!` shell commands shown as Bash rows and kept out of tool counts and "Worked for"; session list hover and press feedback |
 | 1.4.1 | **Context picker and suggested prompts**: the paperclip opens a Context picker over the session's files and folders (`ProjectFiles`, `ContextPickerUi`), folders attach as `@folder` chips; Claude Code's `prompt_suggestion` shows as grey text in the box (Tab or Right arrow); 5h and 7d read from `claude -p /usage` (`UsageProbe`); Cmd+V registered as an IDE action on the box; code panes no longer paint black on the dark theme; Stop is not an error, a turn ends with its `result` instead of a count of sends, and a saved message removes every early copy |
+| 1.4.2 | **Stop is Ctrl+C**: Enter on an empty box no longer stops a turn (it only ever sends); Ctrl+C stops it (off the Mac only when no text is selected, since it is Copy there); Esc and a click on the round stop square still stop it, and the button's tooltip says which key |
 
 ---
 

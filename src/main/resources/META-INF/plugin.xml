@@ -48,6 +48,12 @@
     ]]></description>
 
     <change-notes><![CDATA[
+        <h4>1.4.2</h4>
+        <ul>
+            <li>Ctrl+C stops the running turn, like in the terminal; Enter on an empty box no longer
+                stops it, so a stray Enter cannot cut a turn short. Esc and a click on the round
+                stop button still stop it, and off the Mac Ctrl+C stays Copy while text is selected</li>
+        </ul>
         <h4>1.4.1</h4>
         <ul>
             <li>A paperclip replaces the + button and opens a Context picker: search the project's
