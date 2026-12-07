@@ -374,7 +374,7 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21     # JVM 21 is required
 ### Install into the running IDE
 
 ```bash
-# use the folder named after the PyCharm you run (PyCharm2026.3 as of 1.4.0)
+# use the folder named after the PyCharm you run (PyCharm2026.3 as of 1.4.1)
 PLUGINS="$HOME/Library/Application Support/JetBrains/PyCharm2026.3/plugins"
 rm -rf "$PLUGINS/claude-session-browser"
 unzip -q -o build/distributions/claude-session-browser-<version>.zip -d "$PLUGINS"
@@ -476,7 +476,7 @@ Verifier directly instead. Download `verifier-cli-<version>-all.jar` from Maven 
 **one line**:
 
 ```bash
-java -jar verifier-cli-1.411-all.jar check-plugin build/distributions/claude-session-browser-1.4.0.zip \
+java -jar verifier-cli-1.411-all.jar check-plugin build/distributions/claude-session-browser-1.4.1.zip \
   /Applications/PyCharm.app/Contents -verification-reports-dir /tmp/verifier-reports
 ```
 
@@ -552,6 +552,7 @@ itself. `since-build`/`until-build` in the descriptor should track `build.gradle
 | 1.2.2 | Team sync no longer stays blocked when gitleaks flags a non-secret shape (e.g. a Figma `fileKey=`) — `_gitleaks_clean` now scans with a bundled allowlist config instead of gitleaks' bare defaults; the Health tab's scheduled-job status decodes launchd's raw wait status instead of printing it (a script exiting 1 no longer reads as "status 256") |
 | 1.3.0 | **Conversation tab**: reply box (send, stop, history, model/effort/mode pickers) over a headless `claude -p` stream-json process; live follow of the transcript file; inline Allow/Deny cards; one-line tool rows, diffs, "Worked for"; Jump to latest; search highlighting; "+ New session"; list shows Active sessions, refreshes every 10s keeping its expansion and selection, and re-reads only changed files; tab dispose now stops its timers and process; headless snapshot test harness |
 | 1.4.0 | **Attachments and a status line**: paste a copied image (Cmd+V), drop files, or use `+` in the reply box (images sent as image blocks, other files as an `@path` Claude reads, up to 10); model chip and dropdown show versions (`ModelNames`); line under the box with context used/window, 5h and 7d usage from `rate_limit_event`, tool calls, uptime, folder and branch (`ChatStatus`); `!` shell commands shown as Bash rows and kept out of tool counts and "Worked for"; session list hover and press feedback |
+| 1.4.1 | **Context picker and suggested prompts**: the paperclip opens a Context picker over the session's files and folders (`ProjectFiles`, `ContextPickerUi`), folders attach as `@folder` chips; Claude Code's `prompt_suggestion` shows as grey text in the box (Tab or Right arrow); 5h and 7d read from `claude -p /usage` (`UsageProbe`); Cmd+V registered as an IDE action on the box; code panes no longer paint black on the dark theme; Stop is not an error, a turn ends with its `result` instead of a count of sends, and a saved message removes every early copy |
 
 ---
 

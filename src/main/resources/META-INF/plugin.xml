@@ -13,7 +13,9 @@
                 that follows the session as it is written, with tool calls folded into one
                 quiet line each, edits shown as diffs, and a box at the bottom to answer from.
                 Pick the model, effort and permission mode, and approve or deny Claude's tool
-                requests right in the conversation. Paste or attach images and files to a reply. Start a brand new session in any folder
+                requests right in the conversation. Paste images, or use the paperclip to
+                attach files and folders from the project, and take Claude Code's suggested
+                next prompt with Tab. Start a brand new session in any folder
                 with <b>+ New session</b>. The play button at the start of any row, or
                 <b>Open in Terminal</b>, resumes a session in an integrated Terminal tab
                 (<code>claude --resume &lt;id&gt;</code>) instead.</li>
@@ -46,6 +48,21 @@
     ]]></description>
 
     <change-notes><![CDATA[
+        <h4>1.4.1</h4>
+        <ul>
+            <li>A paperclip replaces the + button and opens a Context picker: search the project's
+                files and folders, browse Files or Folders, pick anything else from the disk, or
+                add all open files; a folder gets its own chip</li>
+            <li>After a reply, Claude Code's suggested next prompt waits as grey text in the empty
+                box; Tab or the Right arrow takes it</li>
+            <li>Command text, tool output and notes in the conversation are readable in the dark
+                theme (they were drawn black), and dim text is a little lighter</li>
+            <li>Stop no longer shows a red error, and the box no longer stays on "working" after
+                a reply that answered several messages</li>
+            <li>A message you send is not shown twice after an interrupted send</li>
+            <li>Your 5h and 7d usage shows as soon as a tab opens instead of after the first
+                reply, and Cmd+V on a copied image is handled by the box itself</li>
+        </ul>
         <h4>1.4.0</h4>
         <ul>
             <li>Paste a copied image into the reply box with Cmd+V, drop files onto it, or use the
