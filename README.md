@@ -5,7 +5,7 @@ left-hand tool window, grouped by project. Open a session as a live conversation
 to it from the IDE, start a new one, resume it in a terminal tab, organise it with tags, see
 where your time actually went, and optionally let Claude search your own history.
 
-Current version: **1.4.4**. Built against IntelliJ IDEA Community 2025.2, compatible with
+Current version: **1.4.5**. Built against IntelliJ IDEA Community 2025.2, compatible with
 builds 242–299.\* (so it loads in PyCharm 2026.2, Community and Professional).
 
 ---
@@ -39,7 +39,9 @@ builds 242–299.\* (so it loads in PyCharm 2026.2, Community and Professional).
   **Files** or **Folders**, pick **Global Files and Folders** for anything else on your disk, or
   **Add All Open Files** for what is open in the editor. What you add waits above the text as small
   chips (a folder gets a folder chip) until you send. After each reply Claude Code's guess at your
-  next message shows as grey text in the empty box: **Tab** (or the Right arrow) takes it. A line under the
+  next message shows as grey text in the empty box: **Tab** (or the Right arrow) takes it. Type **/** to
+  open a menu of Claude Code's commands, your own and those of your plugins (**/context**, **/cost**, ...):
+  keep typing to narrow it, Up and Down to move, **Tab** or **Enter** to take one, Esc to close it. A line under the
   box shows how full the conversation is, your 5-hour and 7-day usage, tool calls, session age and
   the folder. A command you ran yourself with `!` shows as a Bash row, not as something you said. Claude's
   answer streams in, and when it wants to run a tool you get an **Allow / Deny** card in the

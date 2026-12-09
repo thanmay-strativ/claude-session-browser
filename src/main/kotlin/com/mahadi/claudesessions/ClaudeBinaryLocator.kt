@@ -1,6 +1,8 @@
 package com.mahadi.claudesessions
 
+import com.intellij.execution.configurations.GeneralCommandLine
 import java.io.File
+import java.nio.charset.StandardCharsets
 
 /**
  * Resolves the `claude` CLI to drive, by absolute path so callers running it from an
@@ -11,6 +13,16 @@ import java.io.File
  * which one the user means.
  */
 object ClaudeBinaryLocator {
+
+    /** `claude` with [arguments] in [workingDirectory], run as the account folder the plugin is set to use. */
+    fun commandLine(arguments: List<String>, workingDirectory: String): GeneralCommandLine {
+        val commandLine = GeneralCommandLine(listOf(resolve()) + arguments)
+            .withWorkDirectory(workingDirectory)
+            .withParentEnvironmentType(GeneralCommandLine.ParentEnvironmentType.CONSOLE)
+            .withCharset(StandardCharsets.UTF_8)
+        SessionMetadataStore.claudeConfigDir()?.let { commandLine.withEnvironment("CLAUDE_CONFIG_DIR", it) }
+        return commandLine
+    }
 
     fun resolve(): String = SessionMetadataStore.claudeBinary()?.takeIf { File(it).canExecute() }
         ?: autoDetect()

@@ -408,17 +408,17 @@ private class ContextRowRenderer : JComponent(), ListCellRenderer<ContextRow> {
         canvas.drawLine(right - reach / 2, height / 2 - reach, right + reach / 2, height / 2)
         canvas.drawLine(right + reach / 2, height / 2, right - reach / 2, height / 2 + reach)
     }
+}
 
-    /** [text] cut to fit [maxWidth] with an ellipsis, from the front for a path (its end matters) and from the back for a name. */
-    private fun fitted(canvas: java.awt.Graphics2D, text: String, maxWidth: Int, fromStart: Boolean): String {
-        val metrics = canvas.fontMetrics
-        if (metrics.stringWidth(text) <= maxWidth) return text
-        var cut = text
-        while (cut.length > 1 && metrics.stringWidth(if (fromStart) "…$cut" else "$cut…") > maxWidth) {
-            cut = if (fromStart) cut.drop(1) else cut.dropLast(1)
-        }
-        return if (fromStart) "…$cut" else "$cut…"
+/** [text] cut to fit [maxWidth] with an ellipsis, from the front for a path (its end matters) and from the back for a name. */
+internal fun fitted(canvas: java.awt.Graphics2D, text: String, maxWidth: Int, fromStart: Boolean): String {
+    val metrics = canvas.fontMetrics
+    if (metrics.stringWidth(text) <= maxWidth) return text
+    var cut = text
+    while (cut.length > 1 && metrics.stringWidth(if (fromStart) "…$cut" else "$cut…") > maxWidth) {
+        cut = if (fromStart) cut.drop(1) else cut.dropLast(1)
     }
+    return if (fromStart) "…$cut" else "$cut…"
 }
 
 /** Opens the picker above [anchor] and fills in the project's files once they have been listed. */

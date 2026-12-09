@@ -5,7 +5,6 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.google.gson.JsonPrimitive
-import com.intellij.execution.configurations.GeneralCommandLine
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.util.concurrency.AppExecutorUtil
 import com.mahadi.claudesessions.model.ClaudeSession
@@ -18,7 +17,7 @@ import java.util.concurrent.TimeUnit
 private val LOG = logger<ClaudeChatProcess>()
 
 private const val ERROR_TAIL_LINES = 12
-private const val FORCE_KILL_AFTER_SECONDS = 3L
+internal const val FORCE_KILL_AFTER_SECONDS = 3L
 
 /** What the user picked in the input bar. A null field means "leave it to Claude Code's own settings". */
 data class ChatOptions(
@@ -150,15 +149,8 @@ class ClaudeChatProcess(
     fun start() {
         val resume = session.transcriptPath.toFile().isFile
         val workingDirectory = session.projectPath.takeIf { File(it).isDirectory } ?: System.getProperty("user.home")
-        val binary = ClaudeBinaryLocator.resolve()
 
-        val commandLine = GeneralCommandLine(listOf(binary) + chatArguments(session.sessionId, resume, options))
-            .withWorkDirectory(workingDirectory)
-            .withParentEnvironmentType(GeneralCommandLine.ParentEnvironmentType.CONSOLE)
-            .withCharset(StandardCharsets.UTF_8)
-        SessionMetadataStore.claudeConfigDir()?.let { commandLine.withEnvironment("CLAUDE_CONFIG_DIR", it) }
-
-        process = commandLine.createProcess()
+        process = ClaudeBinaryLocator.commandLine(chatArguments(session.sessionId, resume, options), workingDirectory).createProcess()
         LOG.info("Started Claude chat for session ${session.sessionId} (resume=$resume) in $workingDirectory")
         startThread("stdout", ::readEvents)
         startThread("stderr", ::drainErrors)

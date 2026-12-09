@@ -15,7 +15,8 @@
                 Pick the model, effort and permission mode, and approve or deny Claude's tool
                 requests right in the conversation. Paste images, or use the paperclip to
                 attach files and folders from the project, and take Claude Code's suggested
-                next prompt with Tab. Start a brand new session in any folder
+                next prompt with Tab. Type <b>/</b> for a menu of Claude Code's commands.
+                Start a brand new session in any folder
                 with <b>+ New session</b>. The play button at the start of any row, or
                 <b>Open in Terminal</b>, resumes a session in an integrated Terminal tab
                 (<code>claude --resume &lt;id&gt;</code>) instead.</li>
@@ -48,6 +49,13 @@
     ]]></description>
 
     <change-notes><![CDATA[
+        <h4>1.4.5</h4>
+        <ul>
+            <li>Type / in the reply box to open a menu of Claude Code's commands, your own and those
+                of your plugins, each with its description. Keep typing to narrow it, Up and Down to
+                move, Tab or Enter to take one, Esc to close it. Enter on a command you have already
+                typed in full sends it</li>
+        </ul>
         <h4>1.4.4</h4>
         <ul>
             <li>Slash commands work in the conversation: what you type (/context, /cost, /mcp) now

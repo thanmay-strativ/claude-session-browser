@@ -57,13 +57,15 @@ src/main/kotlin/com/mahadi/claudesessions/
   ui/DesignSystem.kt              854  validated palette, Card, Chip, ActionChip, OverflowRowLayout, StatTile, bar primitives
   ui/TranscriptView.kt            999  the conversation tab: header, search, follows the file, drives the chat process
   ui/TranscriptRows.kt            840  every row: message cards (with image thumbnails), one-line tool rows, diffs, permission card
-  ui/ChatInputBar.kt              866  reply box, send/stop and paperclip buttons, the Cmd+V action, the suggested next prompt, model/effort/mode pickers, the status line under it, jump-to-latest pill
+  ui/ChatInputBar.kt              901  reply box, send/stop and paperclip buttons, the Cmd+V action, the suggested next prompt, the / menu, model/effort/mode pickers, the status line under it, jump-to-latest pill
   ui/ChatAttachmentUi.kt          279  what a clipboard/drop holds (`ClipboardAttachments`), paste/drop handler, wrapping tray layout, attachment chip
   ui/ContextPickerUi.kt           454  the Context popup the paperclip opens: search box, Files/Folders lists, Global, Add All Open Files
+  ui/SlashMenuUi.kt               332  the / menu: list panel (rows, keys), its popup above the box
   ProjectFiles.kt                 113  the session folder's files and folders (git's own list, or a walk) and the search over them
   ChatAttachments.kt              151  pasted and picked images/files -> content blocks; shrinking; previews from a transcript
   ChatStatus.kt                   156  wording of the status line, rate-limit cache, `/usage` text reader, remembered context windows
-  UsageProbe.kt                    66  runs `claude -p /usage` (no tokens) so 5h and 7d show before the first reply
+  UsageProbe.kt                    60  runs `claude -p /usage` (no tokens) so 5h and 7d show before the first reply
+  SlashCommands.kt                198  the commands behind the / menu: asks a short `claude -p` once per project, ranking, parsing
   ModelNames.kt                    47  claude-sonnet-5-5 -> "Sonnet 5.5", the models the picker offers
   ui/TranscriptText.kt            261  wrapped prose and code panes
   ui/Markdown.kt                  248  Markdown subset to blocks and HTML
@@ -73,7 +75,7 @@ src/main/kotlin/com/mahadi/claudesessions/
   UsageStatsService.kt            189  per-account usage from transcripts (14-day window)
   SessionResumer.kt               182  opens claude --resume in a terminal tab
   ClaudeSessionScanner.kt         190  transcript -> ClaudeSession list, remembers files that did not change
-  ClaudeChatProcess.kt            339  the headless claude process behind the reply box, and the note it gives Claude about having no terminal
+  ClaudeChatProcess.kt            331  the headless claude process behind the reply box, and the note it gives Claude about having no terminal
   TranscriptTail.kt                78  follows a growing transcript, parsing only whole new lines
   NewSession.kt                    40  a session id and transcript path before the file exists
   ClaudeTranscriptReader.kt       381  one transcript line -> TranscriptEntry list (+ model, mode, context size)
@@ -246,8 +248,31 @@ so a session running in a terminal appears here as it happens.
   disappeared and its answer was never shown. Now the command is a normal "YOU" message (`/model
   sonnet`) and the answer is an `EntryKind.COMMAND_OUTPUT` entry, drawn as a `CommandOutputRow` card
   (monospace, colour codes stripped). It is a card of its own, not a folded tool row, because the
-  answer is what was asked for. There is still no `/` menu in the box; the `init` event's
-  `slash_commands` (243 entries on one account, skills included) is what one would be built from.
+  answer is what was asked for.
+- **The `/` menu** (`SlashMenuUi.kt`, `SlashCommands.kt`). It opens above the box while the text starts with
+  `/` and has no whitespace yet (`slashQueryOf`), and lists what matches; Up and Down move, Tab or Enter
+  completes to `/name ` (a space, ready for arguments), Esc closes it. Enter on a command that is already
+  typed in full sends it instead, so `/context` then Enter is two keys, not three. Esc closes the menu
+  before it stops a running turn. With nothing to pick (still loading, no match) every key but Esc goes on
+  to the box, so Enter still sends what was typed. Text the box sets itself (Up recalls an earlier
+  `/context`, Tab takes a suggestion, a completed command) goes through `setTextQuietly` and never opens it.
+  The list comes from Claude Code: a control request `{"type":"control_request","request":{"subtype":
+  "initialize"}}` on a bare `claude -p --input-format stream-json` answers in about a second, before any
+  message, with `commands`: `name`, `description` (up to 1.4 kB), `menuDescription` on some, `argumentHint`,
+  `aliases` and `builtin`. A tab has no process until its first message, so `SlashCommandCatalog` starts
+  one short probe (same binary and `CLAUDE_CONFIG_DIR` as the chat, `--no-session-persistence`), asks, and
+  stops it. Its answer is kept per account folder and project for the IDE session, never read twice at
+  once, and a failure is tried again after a minute (the menu says "Could not read the command list" and
+  Enter still sends what was typed). A command added while the IDE is open needs a restart to be listed.
+  The probe runs the user's `SessionStart` hooks like any `claude` start. Built-ins come first, then the
+  user's and project's, then plugins' (`name:` prefixed), each A to Z; `doctor`, `color`, `focus` and
+  `reload-plugins` are dropped because Claude Code lists them as `terminal_slash_commands` (they do nothing
+  under `-p`). Ranking is whole name, name start, start of a part after `:` or `-`, a piece of the name,
+  an alias, and last a word of the description (from three letters on), `SlashCommandSearch`.
+  The popup never takes the focus (`setFocusable(false)`, the box keeps the caret) and is placed with its
+  bottom edge just above the box; nothing is shown while the box is not on screen, but the panel keeps its
+  state, which is what the key tests drive. Like the Context picker it has no animation. The popup itself
+  (placement, focus staying in the box) is only checked in a real IDE, not by the headless tests.
 - **A tool the panel does not have.** A call to a tool no server provides comes back as a
   `tool_result` error "No such tool available: mcp__...". `TranscriptView.noteMissingTool` reacts to it
   once per tool name, only for rows that arrive after the tab has loaded (an old failure in the
@@ -420,7 +445,7 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21     # JVM 21 is required
 ### Install into the running IDE
 
 ```bash
-# use the folder named after the PyCharm you run (PyCharm2026.3 as of 1.4.4)
+# use the folder named after the PyCharm you run (PyCharm2026.3 as of 1.4.5)
 PLUGINS="$HOME/Library/Application Support/JetBrains/PyCharm2026.3/plugins"
 rm -rf "$PLUGINS/claude-session-browser"
 unzip -q -o build/distributions/claude-session-browser-<version>.zip -d "$PLUGINS"
@@ -522,7 +547,7 @@ Verifier directly instead. Download `verifier-cli-<version>-all.jar` from Maven 
 **one line**:
 
 ```bash
-java -jar verifier-cli-1.411-all.jar check-plugin build/distributions/claude-session-browser-1.4.4.zip \
+java -jar verifier-cli-1.411-all.jar check-plugin build/distributions/claude-session-browser-1.4.5.zip \
   /Applications/PyCharm.app/Contents -verification-reports-dir /tmp/verifier-reports
 ```
 
@@ -602,6 +627,7 @@ itself. `since-build`/`until-build` in the descriptor should track `build.gradle
 | 1.4.2 | **Stop is Ctrl+C**: Enter on an empty box no longer stops a turn (it only ever sends); Ctrl+C stops it (off the Mac only when no text is selected, since it is Copy there); Esc and a click on the round stop square still stop it, and the button's tooltip says which key |
 | 1.4.3 | **Stop only by Ctrl+C, and fewer dead ends**: the round button never turns into a stop square any more (it only sends) and the hint under the box says "Ctrl+C to stop" while Claude works; the chat process gets `PANEL_NOTE` so Claude explains that the Artifact tools, sign-in connectors and `/mcp` need a terminal and points to Open in Terminal; `McpRuntime.isBroken()` rebuilds the session search venv when its Python link dangles, and the Health tab reports it |
 | 1.4.4 | **Slash commands and a note for missing tools**: a typed `/context`, `/cost` or `/mcp` shows as your message and its answer (`system` / `local_command` line, `EntryKind.COMMAND_OUTPUT`, `CommandOutputRow`) shows under it, where both used to vanish; a failed call to a tool the panel does not have adds a `NoteRow` with an Open in Terminal button (`noteMissingTool`) whatever Claude says |
+| 1.4.5 | **The `/` menu**: typing `/` in the reply box lists Claude Code's commands (`SlashMenuPanel`, `SlashMenu`), read once per account and project from a short `claude -p` asked to `initialize` (`SlashCommandCatalog`), ranked by `SlashCommandSearch`; Tab or Enter completes, Enter sends a command already typed in full, Esc closes it before it stops a turn; `ClaudeBinaryLocator.commandLine` is the one place a `claude` command line is built |
 
 ---
 

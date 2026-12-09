@@ -1,10 +1,8 @@
 package com.mahadi.claudesessions
 
-import com.intellij.execution.configurations.GeneralCommandLine
 import com.intellij.execution.process.CapturingProcessHandler
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.logger
-import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicBoolean
 
 private val LOG = logger<UsageProbe>()
@@ -48,11 +46,7 @@ internal object UsageProbe {
     }
 
     internal fun readLimits(): RateLimits? {
-        val commandLine = GeneralCommandLine(ClaudeBinaryLocator.resolve(), "-p", "/usage", "--no-session-persistence")
-            .withWorkDirectory(System.getProperty("user.home"))
-            .withParentEnvironmentType(GeneralCommandLine.ParentEnvironmentType.CONSOLE)
-            .withCharset(StandardCharsets.UTF_8)
-        SessionMetadataStore.claudeConfigDir()?.let { commandLine.withEnvironment("CLAUDE_CONFIG_DIR", it) }
+        val commandLine = ClaudeBinaryLocator.commandLine(listOf("-p", "/usage", "--no-session-persistence"), System.getProperty("user.home"))
 
         val output = CapturingProcessHandler(commandLine).runProcess(TIMEOUT_MILLIS)
         if (output.isTimeout || output.exitCode != 0) {

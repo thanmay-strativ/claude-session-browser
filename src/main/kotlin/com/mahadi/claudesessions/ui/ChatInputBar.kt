@@ -29,6 +29,8 @@ import com.mahadi.claudesessions.ModelNames
 import com.mahadi.claudesessions.RateLimitCache
 import com.mahadi.claudesessions.RateWindow
 import com.mahadi.claudesessions.SessionSettings
+import com.mahadi.claudesessions.SlashCommand
+import com.mahadi.claudesessions.SlashCommandCatalog
 import com.mahadi.claudesessions.TranscriptMeta
 import java.awt.BasicStroke
 import java.awt.BorderLayout
@@ -158,6 +160,8 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
 
     private val sendButton = SendButton { submit() }
     private val contextButton = ContextButton { showContextPicker() }
+    private val slashMenu = SlashMenu(this) { command -> completeSlashCommand(command) }
+    private var programmaticText = false
     private val attachmentTray = JBPanel<JBPanel<*>>(WrapRowLayout(JBUI.scale(6))).apply {
         isOpaque = false
         border = JBUI.Borders.empty(8, 8, 0, 8)
@@ -229,6 +233,7 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
             override fun textChanged(event: DocumentEvent) {
                 updateHeight(animate = true)
                 updateSendLook()
+                if (programmaticText) slashMenu.close() else updateSlashMenu()
             }
         })
         scrollPane.addComponentListener(object : ComponentAdapter() {
@@ -250,6 +255,7 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
     }
 
     override fun removeNotify() {
+        slashMenu.close()
         statusClock.stop()
         super.removeNotify()
     }
@@ -306,7 +312,7 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
     private fun takeSuggestion(): Boolean {
         val offered = suggestion?.takeIf { textArea.text.isEmpty() && blockedReason == null && !running } ?: return false
         suggestion = null
-        textArea.text = offered
+        setTextQuietly(offered)
         textArea.caretPosition = offered.length
         showPlaceholder()
         return true
@@ -497,6 +503,8 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
         textArea.addKeyListener(object : KeyAdapter() {
             override fun keyPressed(event: KeyEvent) {
                 when {
+                    slashMenu.isOpen && event.modifiersEx == 0 && slashMenu.handleKey(event.keyCode) -> event.consume()
+
                     event.keyCode == KeyEvent.VK_ENTER && event.isShiftDown -> {
                         textArea.replaceSelection("\n")
                         event.consume()
@@ -530,6 +538,7 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
             }
 
             override fun focusLost(event: FocusEvent) {
+                slashMenu.close()
                 parent?.repaint()
             }
         })
@@ -549,15 +558,41 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
         if (history.isEmpty() || historyIndex >= history.size - 1) return false
         if (historyIndex == -1) draftBeforeHistory = textArea.text
         historyIndex++
-        textArea.text = history[history.size - 1 - historyIndex]
+        setTextQuietly(history[history.size - 1 - historyIndex])
         return true
     }
 
     private fun showLaterPrompt(): Boolean {
         if (historyIndex < 0) return false
         historyIndex--
-        textArea.text = if (historyIndex < 0) draftBeforeHistory else history[history.size - 1 - historyIndex]
+        setTextQuietly(if (historyIndex < 0) draftBeforeHistory else history[history.size - 1 - historyIndex])
         return true
+    }
+
+    // -- the / menu ---------------------------------------------------------------------------
+
+    internal val slashPanel: SlashMenuPanel get() = slashMenu.panel
+
+    /** Opens, narrows or closes the menu for what is in the box. Also what runs when the commands have just arrived. */
+    private fun updateSlashMenu() {
+        val query = slashQueryOf(textArea.text)
+        val commands = query?.let { SlashCommandCatalog.lookup(projectPath, ::updateSlashMenu) }
+        slashMenu.update(query, commands)
+    }
+
+    private fun completeSlashCommand(command: SlashCommand) {
+        setTextQuietly("/${command.name} ")
+        textArea.caretPosition = textArea.text.length
+    }
+
+    /** For text the box puts in itself (an earlier message, a suggestion, a chosen command): the menu opens only for what is typed. */
+    private fun setTextQuietly(text: String) {
+        programmaticText = true
+        try {
+            textArea.text = text
+        } finally {
+            programmaticText = false
+        }
     }
 
     private fun submit() {
