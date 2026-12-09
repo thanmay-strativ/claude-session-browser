@@ -7,7 +7,8 @@ import com.google.gson.JsonParser
 import java.nio.file.Path
 import java.time.Instant
 
-enum class EntryKind { USER, ASSISTANT, THINKING, TOOL_USE, TOOL_RESULT }
+/** [COMMAND_OUTPUT] is what a slash command printed (`/context`, `/cost`): Claude Code's own answer, not Claude's. */
+enum class EntryKind { USER, ASSISTANT, THINKING, TOOL_USE, TOOL_RESULT, COMMAND_OUTPUT }
 
 /** One changed region of a file, as an Edit, MultiEdit or Write tool call described it. */
 data class FileEdit(val path: String, val oldText: String, val newText: String)
@@ -57,6 +58,7 @@ private const val DETAIL_LIMIT = 6000
 private const val EDIT_LIMIT = 6000
 private const val SUMMARY_LIMIT = 200
 private const val SHELL_ID_PREFIX = "shell:"
+private val ANSI_CODES = Regex("\u001B\\[[0-9;]*[A-Za-z]")
 
 /**
  * The file changes a tool call describes, for tools that change files: Edit and MultiEdit carry the
@@ -105,6 +107,7 @@ class ClaudeTranscriptReader {
         }
         return when (val type = json.stringOrNull("type")) {
             "user", "assistant" -> parseMessageLine(type, json)
+            "system" -> commandOutputOf(json)?.let { ParsedLine(listOf(it), TranscriptMeta()) }
             "permission-mode" -> json.stringOrNull("permissionMode")
                 ?.let { ParsedLine(emptyList(), TranscriptMeta(permissionMode = it)) }
 
@@ -138,7 +141,7 @@ class ClaudeTranscriptReader {
 
     private fun appendMessage(type: String, message: JsonObject, line: JsonObject, out: MutableList<TranscriptEntry>) {
         val roleKind = if (type == "user") EntryKind.USER else EntryKind.ASSISTANT
-        val timestamp = line.stringOrNull("timestamp")?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
+        val timestamp = timestampOf(line)
         val content = message.get("content") ?: return
 
         if (content.isJsonPrimitive) {
@@ -228,13 +231,47 @@ class ClaudeTranscriptReader {
         )
     }
 
+    private fun timestampOf(line: JsonObject): Long? =
+        line.stringOrNull("timestamp")?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
+
     /**
-     * A command the person ran themselves with `!` in the terminal. Claude Code saves it as two
-     * user messages, the command and then its output, wrapped in tags. They are shown as a quiet
+     * What a slash command printed. Claude Code saves the command as a user message of tags, and its
+     * answer as a separate `system` line of subtype `local_command`, which is not part of the
+     * conversation, so without this the answer would never be shown. Terminal colour codes are dropped.
+     */
+    private fun commandOutputOf(line: JsonObject): TranscriptEntry? {
+        if (line.booleanOrNull("isSidechain") == true) return null
+        if (line.stringOrNull("subtype") != "local_command") return null
+        val content = line.stringOrNull("content") ?: return null
+        if (!content.contains("<local-command-std")) return null
+        val output = listOf("local-command-stdout", "local-command-stderr")
+            .map { ANSI_CODES.replace(shellTagBody(content, it), "").trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString("\n")
+            .ifEmpty { "(no output)" }
+        return TranscriptEntry(
+            kind = EntryKind.COMMAND_OUTPUT,
+            text = output.take(TOOL_RESULT_LIMIT),
+            truncated = output.length > TOOL_RESULT_LIMIT,
+            timestampMillis = timestampOf(line),
+        )
+    }
+
+    /**
+     * A command the person ran themselves. Claude Code saves it as tagged user messages.
+     *
+     * With `!` in the terminal it is two of them, the command and then its output, shown as a quiet
      * Bash row with its output rather than as two things "you" said. The output line's parent is the
      * command line, which is how the two find each other again.
+     *
+     * A slash command is one: the `/mcp` that was typed. It is shown as what the person said.
      */
     private fun shellEntryOf(text: String, line: JsonObject, timestamp: Long?): TranscriptEntry? {
+        if (text.startsWith("<command-name>")) {
+            val name = unescapeShell(shellTagBody(text, "command-name")).trim()
+            val arguments = unescapeShell(shellTagBody(text, "command-args")).trim()
+            return TranscriptEntry(EntryKind.USER, "$name $arguments".trim(), timestampMillis = timestamp)
+        }
         if (text.startsWith("<bash-input>")) {
             val command = unescapeShell(shellTagBody(text, "bash-input")).trim()
             return TranscriptEntry(

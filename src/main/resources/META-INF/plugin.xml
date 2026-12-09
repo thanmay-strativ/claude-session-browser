@@ -48,6 +48,15 @@
     ]]></description>
 
     <change-notes><![CDATA[
+        <h4>1.4.4</h4>
+        <ul>
+            <li>Slash commands work in the conversation: what you type (/context, /cost, /mcp) now
+                shows as your message, and the answer Claude Code prints shows right under it in a
+                card. Before, the command vanished and its answer was never shown</li>
+            <li>When Claude calls a tool that does not exist in the panel (the Artifact tools, a
+                connector that needs signing in), the panel itself adds a note under the failed call
+                with an Open in Terminal button, instead of relying on what Claude says</li>
+        </ul>
         <h4>1.4.3</h4>
         <ul>
             <li>The round button next to the box only sends now: while Claude works it no longer turns

@@ -29,6 +29,16 @@ class ClaudeTranscriptReaderTest {
             })
         }.toString()
 
+    private fun systemLine(subtype: String, content: String, parent: String? = null): String =
+        JsonObject().apply {
+            addProperty("type", "system")
+            addProperty("subtype", subtype)
+            addProperty("uuid", "s1")
+            parent?.let { addProperty("parentUuid", it) }
+            addProperty("timestamp", "2026-03-04T09:00:05Z")
+            addProperty("content", content)
+        }.toString()
+
     private fun text(value: String) = com.google.gson.JsonPrimitive(value)
 
     private fun pngBase64(): String {
@@ -118,5 +128,46 @@ class ClaudeTranscriptReaderTest {
     @Test
     fun `a plain message has no images`() {
         assertTrue(reader.parseLine(userLine("u1", text("hello")))!!.entries.single().images.isEmpty())
+    }
+
+    @Test
+    fun `a typed slash command is shown as what the person said`() {
+        val typed = "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>sonnet</command-args>"
+        val entry = reader.parseLine(userLine("c1", text(typed)))!!.entries.single()
+
+        assertEquals(EntryKind.USER, entry.kind)
+        assertEquals("/model sonnet", entry.text)
+    }
+
+    @Test
+    fun `a slash command without arguments has no trailing space, also inside a text block`() {
+        val typed = "<command-name>/mcp</command-name>\n<command-message>mcp</command-message>\n<command-args></command-args>"
+        val entry = reader.parseLine(userLine("c1", JsonArray().apply { add(textBlock(typed)) }))!!.entries.single()
+
+        assertEquals("/mcp", entry.text)
+    }
+
+    @Test
+    fun `what a slash command printed is its own entry, without the tags or terminal colours`() {
+        val printed = "<local-command-stdout>Kept model as \u001B[1mSonnet 5\u001B[22m</local-command-stdout>"
+        val entry = reader.parseLine(systemLine("local_command", printed, parent = "c1"))!!.entries.single()
+
+        assertEquals(EntryKind.COMMAND_OUTPUT, entry.kind)
+        assertEquals("Kept model as Sonnet 5", entry.text)
+    }
+
+    @Test
+    fun `a command that printed an error shows it, and one that printed nothing says so`() {
+        val failed = reader.parseLine(systemLine("local_command", "<local-command-stderr>Unknown command: /nope</local-command-stderr>"))!!.entries.single()
+        val silent = reader.parseLine(systemLine("local_command", "<local-command-stdout></local-command-stdout>"))!!.entries.single()
+
+        assertEquals("Unknown command: /nope", failed.text)
+        assertEquals("(no output)", silent.text)
+    }
+
+    @Test
+    fun `other system lines are not part of the conversation`() {
+        assertNull(reader.parseLine(systemLine("stop_hook_summary", "hooks ran")))
+        assertNull(reader.parseLine(systemLine("local_command", "something that is not command output")))
     }
 }

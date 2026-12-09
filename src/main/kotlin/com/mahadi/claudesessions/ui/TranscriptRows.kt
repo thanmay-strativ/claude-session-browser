@@ -703,11 +703,30 @@ internal class ResultView(text: String, truncated: Boolean, isError: Boolean) :
 }
 
 /** A line of small print between rows: an interruption, or something that went wrong. */
-internal class NoteRow(text: String, tone: Color? = null) : Card(8, Ui.CODE_SURFACE, tone) {
+internal class NoteRow(text: String, tone: Color? = null, action: JComponent? = null) : Card(8, Ui.CODE_SURFACE, tone) {
 
     init {
         border = JBUI.Borders.empty(6, if (tone != null) 14 else 10, 6, 10)
         add(CodeText(null, text, monospace = false, muted = tone == null), BorderLayout.CENTER)
+        // Under the text, not beside it: the text is measured at the card's full width, so a button
+        // taking some of that width afterwards would leave the last lines cut off.
+        action?.let { button ->
+            val underneath = JBPanel<JBPanel<*>>(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
+                isOpaque = false
+                border = JBUI.Borders.emptyTop(8)
+                add(button)
+            }
+            add(underneath, BorderLayout.SOUTH)
+        }
+    }
+}
+
+/** What a slash command printed. A card of its own and not a folded row, because the answer is the whole point of typing it. */
+internal class CommandOutputRow(text: String) : Card(8, Ui.CODE_SURFACE) {
+
+    init {
+        border = JBUI.Borders.empty(8, 12)
+        add(CodeText(null, text, monospace = true, muted = false), BorderLayout.CENTER)
     }
 }
 

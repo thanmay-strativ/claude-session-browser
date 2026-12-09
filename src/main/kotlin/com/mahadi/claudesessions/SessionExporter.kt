@@ -56,7 +56,7 @@ object SessionExporter {
             appendLine()
             appendLine("**${roleText(entry)}**")
             appendLine()
-            if (entry.kind == EntryKind.TOOL_USE || entry.kind == EntryKind.TOOL_RESULT) {
+            if (entry.kind == EntryKind.TOOL_USE || entry.kind == EntryKind.TOOL_RESULT || entry.kind == EntryKind.COMMAND_OUTPUT) {
                 appendLine("```")
                 appendLine(entry.text)
                 appendLine("```")
@@ -72,6 +72,7 @@ object SessionExporter {
         EntryKind.THINKING -> "Claude (thinking)"
         EntryKind.TOOL_USE -> "Tool: ${entry.toolName ?: "unknown"}"
         EntryKind.TOOL_RESULT -> "Result"
+        EntryKind.COMMAND_OUTPUT -> "Command output"
     }
 
     private fun notify(project: Project, title: String, content: String, type: NotificationType) {

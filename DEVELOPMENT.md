@@ -55,8 +55,8 @@ src/main/kotlin/com/mahadi/claudesessions/
   ui/StatsView.kt                 664  stats dialog + all chart components
   ui/SessionSettingsDialog.kt     349  environment (account) editor
   ui/DesignSystem.kt              854  validated palette, Card, Chip, ActionChip, OverflowRowLayout, StatTile, bar primitives
-  ui/TranscriptView.kt            973  the conversation tab: header, search, follows the file, drives the chat process
-  ui/TranscriptRows.kt            821  every row: message cards (with image thumbnails), one-line tool rows, diffs, permission card
+  ui/TranscriptView.kt            999  the conversation tab: header, search, follows the file, drives the chat process
+  ui/TranscriptRows.kt            840  every row: message cards (with image thumbnails), one-line tool rows, diffs, permission card
   ui/ChatInputBar.kt              866  reply box, send/stop and paperclip buttons, the Cmd+V action, the suggested next prompt, model/effort/mode pickers, the status line under it, jump-to-latest pill
   ui/ChatAttachmentUi.kt          279  what a clipboard/drop holds (`ClipboardAttachments`), paste/drop handler, wrapping tray layout, attachment chip
   ui/ContextPickerUi.kt           454  the Context popup the paperclip opens: search box, Files/Folders lists, Global, Add All Open Files
@@ -76,7 +76,7 @@ src/main/kotlin/com/mahadi/claudesessions/
   ClaudeChatProcess.kt            339  the headless claude process behind the reply box, and the note it gives Claude about having no terminal
   TranscriptTail.kt                78  follows a growing transcript, parsing only whole new lines
   NewSession.kt                    40  a session id and transcript path before the file exists
-  ClaudeTranscriptReader.kt       344  one transcript line -> TranscriptEntry list (+ model, mode, context size)
+  ClaudeTranscriptReader.kt       381  one transcript line -> TranscriptEntry list (+ model, mode, context size)
   CacheStatsService.kt            108  reads the Python CLI's JSON stats
   McpRegistrationService.kt       105  claude mcp add/remove, per-account config file
   SessionTags.kt                   80  derived (automatic) tags
@@ -236,6 +236,25 @@ so a session running in a terminal appears here as it happens.
   `<bash-stdout>`/`<bash-stderr>` (HTML-escaped); the output line's `parentUuid` is the command
   line's `uuid`. The reader turns them into a Bash tool row and its result, which keeps them out of
   "YOU" cards, the Worked-for time and the tool count.
+- **Slash commands.** Typing `/context`, `/cost` or `/mcp` in the panel works: Claude Code answers it
+  itself, with no model call (checked with a bare `claude -p` stream-json process; `/help` answers
+  "isn't available in this environment"). It is stored as two lines: a user line of
+  `<command-name>`, `<command-message>` and `<command-args>` tags, and a separate `system` line of
+  subtype `local_command` whose `content` is `<local-command-stdout>` (or `-stderr`) with the answer;
+  its `parentUuid` is the command line's `uuid`, and the text can carry terminal colour codes. Until
+  1.4.4 the reader dropped the first as noise and ignored every `system` line, so a command
+  disappeared and its answer was never shown. Now the command is a normal "YOU" message (`/model
+  sonnet`) and the answer is an `EntryKind.COMMAND_OUTPUT` entry, drawn as a `CommandOutputRow` card
+  (monospace, colour codes stripped). It is a card of its own, not a folded tool row, because the
+  answer is what was asked for. There is still no `/` menu in the box; the `init` event's
+  `slash_commands` (243 entries on one account, skills included) is what one would be built from.
+- **A tool the panel does not have.** A call to a tool no server provides comes back as a
+  `tool_result` error "No such tool available: mcp__...". `TranscriptView.noteMissingTool` reacts to it
+  once per tool name, only for rows that arrive after the tab has loaded (an old failure in the
+  history is not announced), by adding a `NoteRow` with an **Open in Terminal** button. It is placed
+  under the text on purpose: beside it, the text was measured at the full width and then lost lines to
+  the button. `PANEL_NOTE` alone was not enough: on a long resumed session Claude still told the
+  person to type `/mcp`.
 - Backend: one `claude -p --input-format stream-json --output-format stream-json --verbose
   --include-partial-messages --permission-prompt-tool stdio` process per tab, started on the first
   message with `--resume <id>`, or `--session-id <uuid>` for a new session, under the account's
@@ -401,7 +420,7 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21     # JVM 21 is required
 ### Install into the running IDE
 
 ```bash
-# use the folder named after the PyCharm you run (PyCharm2026.3 as of 1.4.3)
+# use the folder named after the PyCharm you run (PyCharm2026.3 as of 1.4.4)
 PLUGINS="$HOME/Library/Application Support/JetBrains/PyCharm2026.3/plugins"
 rm -rf "$PLUGINS/claude-session-browser"
 unzip -q -o build/distributions/claude-session-browser-<version>.zip -d "$PLUGINS"
@@ -503,7 +522,7 @@ Verifier directly instead. Download `verifier-cli-<version>-all.jar` from Maven 
 **one line**:
 
 ```bash
-java -jar verifier-cli-1.411-all.jar check-plugin build/distributions/claude-session-browser-1.4.3.zip \
+java -jar verifier-cli-1.411-all.jar check-plugin build/distributions/claude-session-browser-1.4.4.zip \
   /Applications/PyCharm.app/Contents -verification-reports-dir /tmp/verifier-reports
 ```
 
@@ -582,6 +601,7 @@ itself. `since-build`/`until-build` in the descriptor should track `build.gradle
 | 1.4.1 | **Context picker and suggested prompts**: the paperclip opens a Context picker over the session's files and folders (`ProjectFiles`, `ContextPickerUi`), folders attach as `@folder` chips; Claude Code's `prompt_suggestion` shows as grey text in the box (Tab or Right arrow); 5h and 7d read from `claude -p /usage` (`UsageProbe`); Cmd+V registered as an IDE action on the box; code panes no longer paint black on the dark theme; Stop is not an error, a turn ends with its `result` instead of a count of sends, and a saved message removes every early copy |
 | 1.4.2 | **Stop is Ctrl+C**: Enter on an empty box no longer stops a turn (it only ever sends); Ctrl+C stops it (off the Mac only when no text is selected, since it is Copy there); Esc and a click on the round stop square still stop it, and the button's tooltip says which key |
 | 1.4.3 | **Stop only by Ctrl+C, and fewer dead ends**: the round button never turns into a stop square any more (it only sends) and the hint under the box says "Ctrl+C to stop" while Claude works; the chat process gets `PANEL_NOTE` so Claude explains that the Artifact tools, sign-in connectors and `/mcp` need a terminal and points to Open in Terminal; `McpRuntime.isBroken()` rebuilds the session search venv when its Python link dangles, and the Health tab reports it |
+| 1.4.4 | **Slash commands and a note for missing tools**: a typed `/context`, `/cost` or `/mcp` shows as your message and its answer (`system` / `local_command` line, `EntryKind.COMMAND_OUTPUT`, `CommandOutputRow`) shows under it, where both used to vanish; a failed call to a tool the panel does not have adds a `NoteRow` with an Open in Terminal button (`noteMissingTool`) whatever Claude says |
 
 ---
 

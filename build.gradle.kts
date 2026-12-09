@@ -8,7 +8,7 @@ plugins {
 }
 
 group = "com.mahadi"
-version = "1.4.3"
+version = "1.4.4"
 
 repositories {
     mavenCentral()

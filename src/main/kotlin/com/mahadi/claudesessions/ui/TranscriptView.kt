@@ -77,6 +77,9 @@ private const val EXTERNAL_ACTIVITY_MILLIS = 8_000L
 private const val OWN_ACTIVITY_GRACE_MILLIS = 5_000L
 private const val INTERRUPT_PREFIX = "[Request interrupted"
 
+/** What Claude Code answers when a tool is called that no server in this session provides. */
+private val MISSING_TOOL = Regex("No such tool available: (mcp__[\\w-]+)")
+
 private class RenderedEntry(val entry: TranscriptEntry, val blocks: List<MarkdownBlock>)
 
 private class PendingPrompt(val text: String, val card: MessageCard)
@@ -105,6 +108,7 @@ class TranscriptView(
 
     private val searchableRows = ArrayList<SearchableRow>()
     private val toolRows = HashMap<String, ToolRow>()
+    private val missingToolsNoted = HashSet<String>()
     private var activityGroup: ActivityGroup? = null
     private var placeholder: JComponent? = null
 
@@ -304,12 +308,6 @@ class TranscriptView(
             add(filesTouchedRow.apply { alignmentX = LEFT_ALIGNMENT })
         }
 
-        val terminalButton = JButton("Open in Terminal", AllIcons.Actions.Execute).apply {
-            toolTipText = "Resume in a new Terminal tab (claude --resume ${session.sessionId})"
-            isFocusable = false
-            addActionListener { SessionResumer.resume(project, session) }
-        }
-
         return JBPanel<JBPanel<*>>(BorderLayout(JBUI.scale(12), 0)).apply {
             isOpaque = false
             border = JBUI.Borders.empty(14, 18, 8, 18)
@@ -317,7 +315,7 @@ class TranscriptView(
             add(
                 JBPanel<JBPanel<*>>(FlowLayout(FlowLayout.RIGHT, 0, 0)).apply {
                     isOpaque = false
-                    add(terminalButton)
+                    add(openInTerminalButton())
                 },
                 BorderLayout.EAST,
             )
@@ -481,6 +479,7 @@ class TranscriptView(
         messages.removeAll()
         searchableRows.clear()
         toolRows.clear()
+        missingToolsNoted.clear()
         transients.clear()
         permissionCards.clear()
         pendingPrompts.clear()
@@ -522,6 +521,11 @@ class TranscriptView(
                 addRow(MessageCard(entry, rendered.blocks))
             }
 
+            EntryKind.COMMAND_OUTPUT -> {
+                activityGroup = null
+                addRow(CommandOutputRow(entry.text))
+            }
+
             EntryKind.THINKING -> addActivity(ThinkingRow(entry))
             EntryKind.TOOL_USE -> {
                 val row = ToolRow(entry)
@@ -536,6 +540,7 @@ class TranscriptView(
                 } else {
                     addActivity(ToolRow(TranscriptEntry(EntryKind.TOOL_USE, "Result", toolName = "Result")).also { it.attachResult(entry) })
                 }
+                if (loaded) noteMissingTool(entry)
             }
         }
         if (entry.kind != EntryKind.USER && !entry.isShellCommand) {
@@ -654,6 +659,27 @@ class TranscriptView(
     private fun addNote(text: String, tone: Color?) {
         addRow(NoteRow(text, tone))
         afterAppend()
+    }
+
+    /**
+     * This box runs Claude Code without a terminal, so a few tools do not exist here (the Artifact
+     * tools, connectors that need signing in). Claude is told so, but it does not always say it, so
+     * the first failed call to each such tool gets a note with the way out, whatever Claude replies.
+     */
+    private fun noteMissingTool(result: TranscriptEntry) {
+        if (!result.isError) return
+        val toolName = MISSING_TOOL.find(result.text)?.groupValues?.get(1) ?: return
+        if (!missingToolsNoted.add(toolName)) return
+        val text = "$toolName is not available in this panel. Some tools, such as the Artifact tools and " +
+            "connectors that need signing in, only work in a terminal session. Open this conversation in a terminal to use it."
+        addRow(NoteRow(text, Ui.ACCENT, openInTerminalButton()))
+        afterAppend()
+    }
+
+    private fun openInTerminalButton() = JButton("Open in Terminal", AllIcons.Actions.Execute).apply {
+        toolTipText = "Resume in a new Terminal tab (claude --resume ${session.sessionId})"
+        isFocusable = false
+        addActionListener { SessionResumer.resume(project, session) }
     }
 
     // -- talking to Claude ------------------------------------------------------------------

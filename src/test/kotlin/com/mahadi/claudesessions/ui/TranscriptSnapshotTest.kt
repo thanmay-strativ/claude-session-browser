@@ -170,6 +170,32 @@ class TranscriptSnapshotTest : BasePlatformTestCase() {
         assertTrue("Snapshot was not written to $target", target.toFile().length() > 1000)
     }
 
+    fun testMissingToolNoteSnapshot() {
+        val text = "mcp__claude-artifacts__get_artifact is not available in this panel. Some tools, such as the Artifact tools and " +
+            "connectors that need signing in, only work in a terminal session. Open this conversation in a terminal to use it."
+        listOf(800 to "wide", 460 to "narrow").forEach { (width, name) ->
+            val button = javax.swing.JButton("Open in Terminal", com.intellij.icons.AllIcons.Actions.Execute)
+            val column = JPanel(com.intellij.ui.components.panels.VerticalLayout(8)).apply {
+                border = com.intellij.util.ui.JBUI.Borders.empty(14, 18)
+                add(NoteRow(text, Ui.ACCENT, button))
+            }
+            val target = SnapshotSupport.render(column, width, 160, "missing-tool-note-$name")
+            assertTrue("Snapshot was not written to $target", target.toFile().length() > 500)
+        }
+    }
+
+    fun testCommandOutputSnapshot() {
+        val output = "## Context Usage\n\n**Model:** claude-opus-5-5\n**Tokens:** 41.5k / 400k (10%)\n\n" +
+            "| Category | Tokens | Percentage |\n|----------|--------|------------|\n| System prompt | 2.7k | 0.7% |\n| System tools | 1.7k | 0.4% |"
+        val column = JPanel(com.intellij.ui.components.panels.VerticalLayout(8)).apply {
+            border = com.intellij.util.ui.JBUI.Borders.empty(14, 18)
+            add(MessageCard(com.mahadi.claudesessions.TranscriptEntry(com.mahadi.claudesessions.EntryKind.USER, "/context"), emptyList()))
+            add(CommandOutputRow(output))
+        }
+        val target = SnapshotSupport.render(column, 700, 300, "command-output")
+        assertTrue("Snapshot was not written to $target", target.toFile().length() > 500)
+    }
+
     fun testJumpPillSnapshot() {
         val pill = JumpToLatestPill {}
         pill.setShown(true)
