@@ -5,7 +5,7 @@ left-hand tool window, grouped by project. Open a session as a live conversation
 to it from the IDE, start a new one, resume it in a terminal tab, organise it with tags, see
 where your time actually went, and optionally let Claude search your own history.
 
-Current version: **1.4.2**. Built against IntelliJ IDEA Community 2025.2, compatible with
+Current version: **1.4.3**. Built against IntelliJ IDEA Community 2025.2, compatible with
 builds 242–299.\* (so it loads in PyCharm 2026.2, Community and Professional).
 
 ---
@@ -44,7 +44,10 @@ builds 242–299.\* (so it loads in PyCharm 2026.2, Community and Professional).
   the folder. A command you ran yourself with `!` shows as a Bash row, not as something you said. Claude's
   answer streams in, and when it wants to run a tool you get an **Allow / Deny** card in the
   conversation. If another window is writing to the same session, the box waits so the two
-  cannot mix up.
+  cannot mix up. The box runs Claude Code without a terminal, and a few things only exist in a
+  terminal session: the Artifact tools, connectors that need you to sign in, and commands such as
+  `/mcp`. Claude says so when you ask for one, and **Open in Terminal** continues the same
+  conversation there.
 - **+ New session** (under the search field) starts a fresh session in this project or any
   folder you pick.
 - In the list, a session that was just written to is marked **Active**. The list refreshes

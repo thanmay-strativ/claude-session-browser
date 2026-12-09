@@ -69,6 +69,8 @@ private const val STATUS_REFRESH_MILLIS = 60_000
 private const val WARN_PERCENT = 50
 private const val DANGER_PERCENT = 80
 private const val ASK_PLACEHOLDER = "Ask Claude to continue…"
+private const val IDLE_HINT = "Enter to send  ·  Shift+Enter for a new line"
+private const val RUNNING_HINT = "Ctrl+C to stop  ·  Enter to send  ·  Shift+Enter for a new line"
 
 private val EFFORTS: List<Pair<String?, String>> = listOf(
     null to "Session default",
@@ -100,7 +102,8 @@ private data class StatusItem(val text: String, val tone: Color?, val tooltip: S
  *
  * Enter sends and Shift+Enter starts a new line, because that is what the terminal does and what
  * most chat boxes do. While Claude is working the box stays usable: a message sent then waits its
- * turn, and Ctrl+C or Esc stops the one in progress (Enter on an empty box does nothing). Images pasted or dropped on the box, and files and folders
+ * turn, and Ctrl+C or Esc stops the one in progress. Nothing on screen stops a turn by a click or by
+ * Enter: the round button only sends, and Enter on an empty box does nothing. Images pasted or dropped on the box, and files and folders
  * picked with the paperclip, wait above the text as small chips until the message is sent.
  */
 internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputBar>(BorderLayout()) {
@@ -153,7 +156,7 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
         verticalScrollBarPolicy = ScrollPaneConstants.VERTICAL_SCROLLBAR_NEVER
     }
 
-    private val sendButton = SendButton { pressSendButton() }
+    private val sendButton = SendButton { submit() }
     private val contextButton = ContextButton { showContextPicker() }
     private val attachmentTray = JBPanel<JBPanel<*>>(WrapRowLayout(JBUI.scale(6))).apply {
         isOpaque = false
@@ -164,7 +167,7 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
     private val modelChip = DropdownChip("Model") { anchor -> choose(anchor, "Model", modelChoices(), modelChoice) { modelChoice = it; saved("model", it) } }
     private val effortChip = DropdownChip("Effort") { anchor -> choose(anchor, "Effort", EFFORTS, effortChoice) { effortChoice = it; saved("effort", it) } }
     private val modeChip = DropdownChip("Mode") { anchor -> choose(anchor, "Permission mode", MODES, modeChoice) { modeChoice = it; saved("mode", it) } }
-    private val hintLabel = smallLabel("Enter to send  ·  Shift+Enter for a new line").apply { border = JBUI.Borders.emptyLeft(10) }
+    private val hintLabel = smallLabel(IDLE_HINT).apply { border = JBUI.Borders.emptyLeft(10) }
 
     private val spinner = AsyncProcessIcon("Claude is working").apply { isVisible = false }
     private val statusLabel = smallLabel()
@@ -274,6 +277,7 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
     fun setRunning(isRunning: Boolean, statusText: String?) {
         running = isRunning
         if (isRunning) suggestion = null
+        hintLabel.text = if (isRunning) RUNNING_HINT else IDLE_HINT
         spinner.isVisible = isRunning
         if (isRunning) spinner.resume() else spinner.suspend()
         statusLabel.text = statusText.orEmpty()
@@ -556,11 +560,6 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
         return true
     }
 
-    /** A click on the round button stops the turn while it shows the stop square, and sends otherwise. The Enter key only ever sends. */
-    private fun pressSendButton() {
-        if (sendButton.look == SendLook.STOP) listener.onStop() else submit()
-    }
-
     private fun submit() {
         val text = textArea.text.trim()
         val nothingToSend = text.isEmpty() && attachments.isEmpty()
@@ -584,7 +583,6 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
         sendButton.look = when {
             blockedReason != null -> SendLook.DISABLED
             textArea.text.isNotBlank() || attachments.isNotEmpty() -> SendLook.SEND
-            running -> SendLook.STOP
             else -> SendLook.DISABLED
         }
     }
@@ -652,7 +650,7 @@ private class InputSurface(private val field: JComponent) : JBPanel<InputSurface
     }
 }
 
-private enum class SendLook { DISABLED, SEND, STOP }
+private enum class SendLook { DISABLED, SEND }
 
 /**
  * A round button that acknowledges the pointer before anything else on screen has had time to
@@ -779,10 +777,7 @@ private class ContextButton(private val onPress: () -> Unit) : RoundButton() {
     }
 }
 
-/**
- * The send button, which becomes a stop button while Claude is working and there is nothing typed
- * to send.
- */
+/** The send button. It only ever sends: it is greyed out when there is nothing to send, also while Claude is working. */
 private class SendButton(private val onPress: () -> Unit) : RoundButton() {
 
     var look: SendLook = SendLook.DISABLED
@@ -790,7 +785,6 @@ private class SendButton(private val onPress: () -> Unit) : RoundButton() {
             if (field == value) return
             field = value
             cursor = Cursor.getPredefinedCursor(if (value == SendLook.DISABLED) Cursor.DEFAULT_CURSOR else Cursor.HAND_CURSOR)
-            toolTipText = if (value == SendLook.STOP) "Stop (Ctrl+C)" else "Send (Enter)"
             repaint()
         }
 
@@ -814,16 +808,11 @@ private class SendButton(private val onPress: () -> Unit) : RoundButton() {
             canvas.color = if (look == SendLook.DISABLED) Ui.inkMuted else Color.WHITE
             val centerX = width / 2
             val centerY = height / 2
-            if (look == SendLook.STOP) {
-                val half = JBUI.scale(5)
-                canvas.fillRoundRect(centerX - half, centerY - half, half * 2, half * 2, JBUI.scale(3), JBUI.scale(3))
-            } else {
-                canvas.stroke = BasicStroke(JBUI.scale(2).toFloat(), BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
-                val reach = JBUI.scale(5)
-                canvas.drawLine(centerX, centerY + reach, centerX, centerY - reach)
-                canvas.drawLine(centerX - reach, centerY - reach / 2, centerX, centerY - reach)
-                canvas.drawLine(centerX + reach, centerY - reach / 2, centerX, centerY - reach)
-            }
+            canvas.stroke = BasicStroke(JBUI.scale(2).toFloat(), BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+            val reach = JBUI.scale(5)
+            canvas.drawLine(centerX, centerY + reach, centerX, centerY - reach)
+            canvas.drawLine(centerX - reach, centerY - reach / 2, centerX, centerY - reach)
+            canvas.drawLine(centerX + reach, centerY - reach / 2, centerX, centerY - reach)
         } finally {
             canvas.dispose()
         }

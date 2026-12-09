@@ -9,10 +9,11 @@ import java.awt.Container
 import java.awt.event.KeyEvent
 import java.awt.event.MouseEvent
 import javax.swing.JComponent
+import javax.swing.JLabel
 
 /**
- * While Claude is working, a turn is stopped with Ctrl+C (or Esc, or a click on the round stop
- * button). Enter never stops it, even on an empty box, so a stray Enter cannot cut a turn short.
+ * While Claude is working, a turn is stopped with Ctrl+C (or Esc). Neither Enter, even on an empty
+ * box, nor a click on the round button stops it, so a stray key or click cannot cut a turn short.
  */
 class ChatInputBarStopTest : BasePlatformTestCase() {
 
@@ -58,6 +59,9 @@ class ChatInputBarStopTest : BasePlatformTestCase() {
 
     private fun roundButtonOf(bar: ChatInputBar): JComponent =
         descendants(bar).first { it.javaClass.simpleName == "SendButton" } as JComponent
+
+    private fun hintOf(bar: ChatInputBar): String =
+        descendants(bar).filterIsInstance<JLabel>().map { it.text.orEmpty() }.first { it.contains("Enter to send") }
 
     private fun click(button: JComponent) {
         button.setSize(40, 40)
@@ -128,13 +132,13 @@ class ChatInputBarStopTest : BasePlatformTestCase() {
         assertEquals(1, stops)
     }
 
-    fun testClickingTheStopSquareStopsTheTurn() {
+    fun testClickingTheRoundButtonWhileWorkingWithNothingTypedDoesNotStop() {
         val bar = newBar()
         bar.setRunning(true, "Working")
 
         click(roundButtonOf(bar))
 
-        assertEquals(1, stops)
+        assertEquals("the button only sends, so a click cannot stop a turn", 0, stops)
         assertTrue(sent.isEmpty())
     }
 
@@ -149,14 +153,23 @@ class ChatInputBarStopTest : BasePlatformTestCase() {
         assertEquals(0, stops)
     }
 
-    fun testTheButtonSaysHowToStopOnlyWhileItIsTheStopSquare() {
+    fun testTheButtonKeepsItsSendTooltipWhileWorking() {
         val bar = newBar()
         val button = roundButtonOf(bar)
 
         bar.setRunning(true, "Working")
-        assertEquals("Stop (Ctrl+C)", button.toolTipText)
 
-        areaOf(bar).text = "typed"
         assertEquals("Send (Enter)", button.toolTipText)
+    }
+
+    fun testTheHintUnderTheBoxSaysHowToStopOnlyWhileWorking() {
+        val bar = newBar()
+        assertFalse(hintOf(bar).contains("Ctrl+C"))
+
+        bar.setRunning(true, "Working")
+        assertTrue(hintOf(bar).contains("Ctrl+C to stop"))
+
+        bar.setRunning(false, null)
+        assertFalse(hintOf(bar).contains("Ctrl+C"))
     }
 }

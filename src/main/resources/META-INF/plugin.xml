@@ -48,6 +48,19 @@
     ]]></description>
 
     <change-notes><![CDATA[
+        <h4>1.4.3</h4>
+        <ul>
+            <li>The round button next to the box only sends now: while Claude works it no longer turns
+                into a stop square, and Enter never stops a turn. Ctrl+C (or Esc) stops it, and the
+                hint under the box says so while Claude is working</li>
+            <li>Claude now knows the panel has no terminal: when you ask for something that only a
+                terminal session has (the Artifact tools, a connector that needs signing in, /mcp),
+                it says so in one line and points to Open in Terminal, instead of guessing and
+                retrying</li>
+            <li>The session search server is repaired on its own when the Python it was built with
+                is removed (for example by a Homebrew upgrade); before, it stayed listed as failed
+                in every chat. The Health tab shows when this happens</li>
+        </ul>
         <h4>1.4.2</h4>
         <ul>
             <li>Ctrl+C stops the running turn, like in the terminal; Enter on an empty box no longer

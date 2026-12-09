@@ -51,10 +51,23 @@ object McpRuntime {
 
     private val versionFile: File get() = File(installDir, ".bundle-version")
 
+    /** The virtualenv's own Python. It is a link to a system Python, so it dangles when that Python is removed. */
+    private val venvInterpreter: File get() = File(venvDir, "bin/python")
+
     fun isInstalled(): Boolean = executable.canExecute()
 
     /**
-     * True when the installed server is older than the one in this plugin build.
+     * True when the launcher is there but the Python behind it is not, so the server cannot start.
+     *
+     * This happens when Homebrew drops the Python version the virtualenv was made with (python@3.13
+     * going away after an upgrade). The launcher is still an executable file, so [isInstalled] says
+     * yes, and Claude Code then lists the server as failed in every session.
+     */
+    fun isBroken(): Boolean = executable.isFile && !venvInterpreter.canExecute()
+
+    /**
+     * True when the installed server needs [install] to run again: it is older than the one in this
+     * plugin build, or its Python has gone ([isBroken]).
      *
      * The package is installed non-editable, so copying files over the install dir is not enough —
      * [install] has to run again to put the new code into the venv. Nothing else triggered that, so
@@ -62,6 +75,7 @@ object McpRuntime {
      */
     fun isStale(): Boolean {
         if (!isInstalled()) return false
+        if (isBroken()) return true
         val installedFingerprint = versionFile.takeIf { it.isFile }?.readText()?.trim()
         return installedFingerprint != runCatching { bundleFingerprint() }.getOrNull()
     }
@@ -85,6 +99,11 @@ object McpRuntime {
         val python = findSystemPython() ?: return steps + Step("Find Python", false, pythonHelp())
         steps += Step("Find Python", true, python)
 
+        if (isBroken()) {
+            LOG.warn("The session cache's Python ${venvInterpreter.absolutePath} is gone, so ${venvDir.absolutePath} is being rebuilt.")
+            venvDir.deleteRecursively()
+        }
+
         onProgress("Creating an isolated environment…")
         val uv = findUv()
         val venvResult = if (uv != null) {
@@ -98,7 +117,7 @@ object McpRuntime {
         steps += Step("Create virtualenv", true, if (uv != null) "via uv" else "via python -m venv")
 
         onProgress("Installing dependencies (first run only, needs internet)…")
-        val venvPython = File(venvDir, "bin/python").absolutePath
+        val venvPython = venvInterpreter.absolutePath
         val installResult = if (uv != null) {
             exec(
                 listOf(uv, "pip", "install", "--python", venvPython, "--upgrade", installDir.absolutePath),

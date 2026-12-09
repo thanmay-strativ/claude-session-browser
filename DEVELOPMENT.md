@@ -57,7 +57,7 @@ src/main/kotlin/com/mahadi/claudesessions/
   ui/DesignSystem.kt              854  validated palette, Card, Chip, ActionChip, OverflowRowLayout, StatTile, bar primitives
   ui/TranscriptView.kt            973  the conversation tab: header, search, follows the file, drives the chat process
   ui/TranscriptRows.kt            821  every row: message cards (with image thumbnails), one-line tool rows, diffs, permission card
-  ui/ChatInputBar.kt              877  reply box, send/stop and paperclip buttons, the Cmd+V action, the suggested next prompt, model/effort/mode pickers, the status line under it, jump-to-latest pill
+  ui/ChatInputBar.kt              866  reply box, send/stop and paperclip buttons, the Cmd+V action, the suggested next prompt, model/effort/mode pickers, the status line under it, jump-to-latest pill
   ui/ChatAttachmentUi.kt          279  what a clipboard/drop holds (`ClipboardAttachments`), paste/drop handler, wrapping tray layout, attachment chip
   ui/ContextPickerUi.kt           454  the Context popup the paperclip opens: search box, Files/Folders lists, Global, Add All Open Files
   ProjectFiles.kt                 113  the session folder's files and folders (git's own list, or a walk) and the search over them
@@ -68,12 +68,12 @@ src/main/kotlin/com/mahadi/claudesessions/
   ui/TranscriptText.kt            261  wrapped prose and code panes
   ui/Markdown.kt                  248  Markdown subset to blocks and HTML
   ui/Motion.kt                     48  the few animations, in one place, switchable off for tests
-  McpRuntime.kt                   319  extract/install/upgrade the Python server, launchd agent
+  McpRuntime.kt                   425  extract/install/upgrade the Python server (rebuilds a venv whose Python is gone), launchd agent
   SessionMetadataStore.kt         291  metadata.json read/write, environments, active account
   UsageStatsService.kt            189  per-account usage from transcripts (14-day window)
   SessionResumer.kt               182  opens claude --resume in a terminal tab
   ClaudeSessionScanner.kt         190  transcript -> ClaudeSession list, remembers files that did not change
-  ClaudeChatProcess.kt            324  the headless claude process behind the reply box
+  ClaudeChatProcess.kt            339  the headless claude process behind the reply box, and the note it gives Claude about having no terminal
   TranscriptTail.kt                78  follows a growing transcript, parsing only whole new lines
   NewSession.kt                    40  a session id and transcript path before the file exists
   ClaudeTranscriptReader.kt       344  one transcript line -> TranscriptEntry list (+ model, mode, context size)
@@ -156,8 +156,23 @@ so a session running in a terminal appears here as it happens.
 
 - Enter sends, Shift+Enter is a new line, Up and Down walk earlier prompts. **Stopping a turn** is Ctrl+C
   (`isStopChord`: running, Control only, and off the Mac only when no text is selected, because Ctrl+C is
-  Copy there), Esc, or a click on the round button while it shows the stop square (`pressSendButton`).
-  Enter never stops: on an empty box it does nothing, so a stray Enter cannot cut a turn short.
+  Copy there) or Esc. Nothing else stops one: Enter on an empty box does nothing, and the round button only
+  ever sends (it is greyed out while Claude works with nothing typed; it had a stop square in 1.4.2 and
+  earlier). While a turn runs the hint under the box reads "Ctrl+C to stop", since the button no longer
+  says it.
+- **What the panel cannot do.** The process is `claude -p`, so Claude Code reports itself as `sdk-cli`.
+  Checked on the sessions of one account: the Artifact tools (`Artifact`, `mcp__claude-artifacts__*`) appear
+  only in `cli` (terminal) entries and never in `sdk-cli` ones, and the `init` event of the panel's own
+  command lists none of them. Setting `CLAUDE_CODE_ENTRYPOINT=cli` for the child did not add them. The
+  `claude.ai` connectors that need signing in show as `needs-auth` here, since there is no way to run the
+  sign-in. So these cannot be switched on from the plugin. `PANEL_NOTE` (passed with
+  `--append-system-prompt`) tells Claude this, so it answers in one line and points at **Open in
+  Terminal** instead of guessing, advising `/mcp`, and retrying. The `init` event is also where to look
+  when a tool seems missing: it lists `tools`, `mcp_servers` with a status each, and `terminal_slash_commands`
+  (`doctor`, `color`, `focus`, `reload-plugins`). Probing it needs the real binary (`claude` is a shell
+  function in some setups), `--no-session-persistence` (or each probe leaves a session in the list), and
+  the login in the environment (a bare `env -i` loses it). The set of `claude.ai` connectors in `init`
+  changed between runs of the same command, so do not read a conclusion from one run.
   Under the box: model, effort and permission-mode pickers (remembered across sessions; "Session
   default" passes no flag). The model picker passes an explicit id such as `claude-sonnet-5-5`, so
   the label and what runs cannot disagree; the list is in `ModelNames.CHOICES` and needs a row when a
@@ -278,6 +293,15 @@ package, index the history, register with Claude Code, and schedule a refresh vi
 agent generated from *this* machine's paths (never a checked-in plist carrying someone's
 username). Un-ticking unregisters, and removes the agent unless team sync still needs it.
 
+**A venv can outlive its Python.** The virtualenv's `bin/python` is a link to a Homebrew Python. When
+Homebrew drops that version (python@3.13 went away on this machine), the link dangles: the launcher
+`bin/claude-session-cache` is still an executable file, so `isInstalled()` said yes, the fingerprint still
+matched so `isStale()` said no, and Claude Code listed the server as `failed` in every chat
+(`bad interpreter: ... no such file or directory`). `McpRuntime.isBroken()` checks that the link
+resolves, `isStale()` returns true for it so the quiet rebuild on opening the panel runs, and `install()`
+deletes a broken `.venv` first, because `python -m venv` over a dangling link leaves the link in place.
+The Python lookup happens before the delete, so a machine with no usable Python keeps what it has.
+
 There is exactly **one** launchd agent, running `claude-session-cache refresh`. It syncs when
 team sync is configured — a cycle that ingests before it exports — and otherwise only ingests,
 so the work is never scheduled twice. The schedule follows that split: the configured sync
@@ -377,7 +401,7 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21     # JVM 21 is required
 ### Install into the running IDE
 
 ```bash
-# use the folder named after the PyCharm you run (PyCharm2026.3 as of 1.4.2)
+# use the folder named after the PyCharm you run (PyCharm2026.3 as of 1.4.3)
 PLUGINS="$HOME/Library/Application Support/JetBrains/PyCharm2026.3/plugins"
 rm -rf "$PLUGINS/claude-session-browser"
 unzip -q -o build/distributions/claude-session-browser-<version>.zip -d "$PLUGINS"
@@ -479,7 +503,7 @@ Verifier directly instead. Download `verifier-cli-<version>-all.jar` from Maven 
 **one line**:
 
 ```bash
-java -jar verifier-cli-1.411-all.jar check-plugin build/distributions/claude-session-browser-1.4.2.zip \
+java -jar verifier-cli-1.411-all.jar check-plugin build/distributions/claude-session-browser-1.4.3.zip \
   /Applications/PyCharm.app/Contents -verification-reports-dir /tmp/verifier-reports
 ```
 
@@ -557,6 +581,7 @@ itself. `since-build`/`until-build` in the descriptor should track `build.gradle
 | 1.4.0 | **Attachments and a status line**: paste a copied image (Cmd+V), drop files, or use `+` in the reply box (images sent as image blocks, other files as an `@path` Claude reads, up to 10); model chip and dropdown show versions (`ModelNames`); line under the box with context used/window, 5h and 7d usage from `rate_limit_event`, tool calls, uptime, folder and branch (`ChatStatus`); `!` shell commands shown as Bash rows and kept out of tool counts and "Worked for"; session list hover and press feedback |
 | 1.4.1 | **Context picker and suggested prompts**: the paperclip opens a Context picker over the session's files and folders (`ProjectFiles`, `ContextPickerUi`), folders attach as `@folder` chips; Claude Code's `prompt_suggestion` shows as grey text in the box (Tab or Right arrow); 5h and 7d read from `claude -p /usage` (`UsageProbe`); Cmd+V registered as an IDE action on the box; code panes no longer paint black on the dark theme; Stop is not an error, a turn ends with its `result` instead of a count of sends, and a saved message removes every early copy |
 | 1.4.2 | **Stop is Ctrl+C**: Enter on an empty box no longer stops a turn (it only ever sends); Ctrl+C stops it (off the Mac only when no text is selected, since it is Copy there); Esc and a click on the round stop square still stop it, and the button's tooltip says which key |
+| 1.4.3 | **Stop only by Ctrl+C, and fewer dead ends**: the round button never turns into a stop square any more (it only sends) and the hint under the box says "Ctrl+C to stop" while Claude works; the chat process gets `PANEL_NOTE` so Claude explains that the Artifact tools, sign-in connectors and `/mcp` need a terminal and points to Open in Terminal; `McpRuntime.isBroken()` rebuilds the session search venv when its Python link dangles, and the Health tab reports it |
 
 ---
 

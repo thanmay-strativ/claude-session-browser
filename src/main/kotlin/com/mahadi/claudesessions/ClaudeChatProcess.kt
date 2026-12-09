@@ -67,6 +67,20 @@ interface ChatListener {
 }
 
 /**
+ * Added to Claude's instructions in every chat. This process runs Claude Code without a terminal,
+ * and a terminal session has tools it does not: in the sessions checked, the Artifact tools only
+ * ever appeared in terminal ones, and `/mcp` has nothing to show here. Without this, Claude guesses
+ * why a tool is missing, tells the person to type `/mcp` into a box that cannot use it, and retries.
+ */
+internal const val PANEL_NOTE =
+    "You are running inside the Claude Session Browser panel of a JetBrains IDE, which runs Claude Code " +
+        "without a terminal. If a tool the person asks for is not in your tool list, for example the Artifact " +
+        "tools (publish_files and the like) or a connector that needs signing in, this is the likely reason: " +
+        "those tools, and terminal commands such as /mcp, only work in a terminal session. Say so in one short " +
+        "sentence and tell them to press Open in Terminal at the top of this tab, which continues this same " +
+        "conversation in a terminal. Do not ask them to type /mcp here and do not retry the missing tool."
+
+/**
  * The command line for one chat process.
  *
  * `--permission-prompt-tool stdio` is what turns "may Claude run this?" into a message we can
@@ -78,6 +92,7 @@ internal fun chatArguments(sessionId: String, resume: Boolean, options: ChatOpti
     addAll(listOf("--input-format", "stream-json", "--output-format", "stream-json"))
     addAll(listOf("--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"))
     addAll(listOf("--prompt-suggestions", "true"))
+    addAll(listOf("--append-system-prompt", PANEL_NOTE))
     addAll(if (resume) listOf("--resume", sessionId) else listOf("--session-id", sessionId))
     options.model?.let { addAll(listOf("--model", it)) }
     options.effort?.let { addAll(listOf("--effort", it)) }

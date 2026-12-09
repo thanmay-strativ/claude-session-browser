@@ -138,6 +138,12 @@ object HealthCheckService {
             State.PROBLEM,
             "Not installed — turn on session search in Settings → General.",
         )
+        McpRuntime.isBroken() -> Check(
+            "Session cache engine",
+            State.PROBLEM,
+            "The Python behind ${McpRuntime.executable.absolutePath} is gone, so Claude Code cannot start it. " +
+                "It is rebuilt the next time the panel opens.",
+        )
         McpRuntime.isStale() -> Check(
             "Session cache engine",
             State.WARNING,

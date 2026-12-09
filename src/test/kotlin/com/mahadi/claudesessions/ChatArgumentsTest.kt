@@ -33,6 +33,18 @@ class ChatArgumentsTest {
     }
 
     @Test
+    fun `the panel tells Claude that some tools only a terminal session has`() {
+        val arguments = chatArguments("abc", resume = true, options = ChatOptions())
+
+        val note = arguments[arguments.indexOf("--append-system-prompt") + 1]
+
+        assertEquals(PANEL_NOTE, note)
+        assertTrue(note.contains("Open in Terminal"))
+        assertTrue(note.contains("Artifact"))
+        assertFalse("the note must not contain an em dash", note.contains(Char(0x2014)))
+    }
+
+    @Test
     fun `a project folder is named after its path with every non alphanumeric character as a dash`() {
         assertEquals(
             "-Users-example-Documents-my-app",
