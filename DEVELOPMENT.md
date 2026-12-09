@@ -51,12 +51,12 @@ build.gradle.kts                 version, IntelliJ platform deps, MCP bundling t
 updatePlugins.xml                 custom repository descriptor for in-IDE auto-update (§5)
 src/main/resources/META-INF/plugin.xml   description + change-notes (bump with the version)
 src/main/kotlin/com/mahadi/claudesessions/
-  ui/SessionBrowserPanel.kt      1287  tool window: toolbar, tree, painted row renderer (hover and press feedback), context menu, New session
+  ui/SessionBrowserPanel.kt      1278  tool window: toolbar, tree, painted row renderer (hover and press feedback), context menu, New session
   ui/StatsView.kt                 664  stats dialog + all chart components
   ui/SessionSettingsDialog.kt     349  environment (account) editor
-  ui/DesignSystem.kt              854  validated palette, Card, Chip, ActionChip, OverflowRowLayout, StatTile, bar primitives
+  ui/DesignSystem.kt              857  validated palette, Card, Chip, ActionChip, OverflowRowLayout, StatTile, bar primitives
   ui/TranscriptView.kt            999  the conversation tab: header, search, follows the file, drives the chat process
-  ui/TranscriptRows.kt            840  every row: message cards (with image thumbnails), one-line tool rows, diffs, permission card
+  ui/TranscriptRows.kt            868  every row: message cards (with image thumbnails), one-line tool rows, diffs, permission card
   ui/ChatInputBar.kt              901  reply box, send/stop and paperclip buttons, the Cmd+V action, the suggested next prompt, the / menu, model/effort/mode pickers, the status line under it, jump-to-latest pill
   ui/ChatAttachmentUi.kt          279  what a clipboard/drop holds (`ClipboardAttachments`), paste/drop handler, wrapping tray layout, attachment chip
   ui/ContextPickerUi.kt           454  the Context popup the paperclip opens: search box, Files/Folders lists, Global, Add All Open Files
@@ -68,7 +68,7 @@ src/main/kotlin/com/mahadi/claudesessions/
   SlashCommands.kt                198  the commands behind the / menu: asks a short `claude -p` once per project, ranking, parsing
   ModelNames.kt                    47  claude-sonnet-5-5 -> "Sonnet 5.5", the models the picker offers
   ui/TranscriptText.kt            261  wrapped prose and code panes
-  ui/Markdown.kt                  248  Markdown subset to blocks and HTML
+  ui/Markdown.kt                  268  Markdown subset to blocks and HTML, bare web addresses as links
   ui/Motion.kt                     48  the few animations, in one place, switchable off for tests
   McpRuntime.kt                   425  extract/install/upgrade the Python server (rebuilds a venv whose Python is gone), launchd agent
   SessionMetadataStore.kt         291  metadata.json read/write, environments, active account
@@ -111,7 +111,13 @@ Total: ~10,300 lines Kotlin (plus ~700 of tests under `src/test`), ~1,700 lines 
     whose transcript was written to in the last 20 seconds shows a green dot and **Active**
     in place of the relative time.
 - **Play button at the row start** resumes the session without opening it. Its hit target
-  is the leading 24px strip. See §7 for why it is leading and not trailing.
+  is the leading 28px strip. See §7 for why it is leading and not trailing. At rest it is a
+  muted triangle; the green disc shows on the row under the pointer and the selected row, so
+  the one green on the list at rest is an **Active** dot.
+- **Spacing does the separating**: session rows are 52px with the two lines centred, project
+  rows 36px with the name in bold and its session count in muted text. There is no count pill,
+  no rule after a project name and no divider under a row (they turned 20 closed projects into
+  a ruled sheet). Hover and selection are a pill of radius 8, inset 2px from the next row.
 - The **branch is never dropped**: it is drawn before tags and shortens
   (`feature/PROJ-1234-new-thing` → `PROJ-1234-new-thing` → ellipsis) rather than
   disappearing. Tags fall off the end instead. Detached `HEAD` is shown, not hidden.
@@ -148,9 +154,14 @@ so a session running in a terminal appears here as it happens.
 - **Files touched** is a searchable dropdown (`Files touched (12)`): file name in front,
   directory greyed behind it. Enter/click copies the **full path**; ⌘-click several to copy
   them newline-separated; type to filter.
-- Your messages and Claude's replies are cards, distinguished by surface, rail and badge (YOU is
-  blue, CLAUDE is green). Colour is the badge fill and the icon, never the label text: small text
-  in a mid-tone hue misses 4.5:1 contrast on every surface it sits on.
+- Your messages are a tinted card with a blue rail; Claude's replies sit straight on the page
+  (`Card(outlined = false)`), so a long session is not a stack of boxes. Each starts with a dot
+  in the speaker's colour and the name, "You" (blue) or "Claude" (green), in ink: small text in a
+  mid-tone hue misses 4.5:1 contrast on every surface it sits on. A message's Copy shows only
+  while the pointer is over it, and keeps its room while hidden so the header does not move.
+  Reply text is one size above the label font, with 10px between paragraphs and 14px between
+  rows; Swing's HTML ignores `line-height` and paragraph line spacing (checked), so space between
+  paragraphs is what opens the text up.
 - Everything between two messages, the tool calls and the thinking, is one quiet block with one
   painted line per step (`RowHeader`): a status dot, the tool name, what it was about, and
   "+3 -1" for an edit. A line opens on click to show the full command, a diff for
@@ -455,7 +466,7 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21     # JVM 21 is required
 ### Install into the running IDE
 
 ```bash
-# use the folder named after the PyCharm you run (PyCharm2026.3 as of 1.4.6)
+# use the folder named after the PyCharm you run (PyCharm2026.3 as of 1.4.7)
 PLUGINS="$HOME/Library/Application Support/JetBrains/PyCharm2026.3/plugins"
 rm -rf "$PLUGINS/claude-session-browser"
 unzip -q -o build/distributions/claude-session-browser-<version>.zip -d "$PLUGINS"
@@ -557,7 +568,7 @@ Verifier directly instead. Download `verifier-cli-<version>-all.jar` from Maven 
 **one line**:
 
 ```bash
-java -jar verifier-cli-1.411-all.jar check-plugin build/distributions/claude-session-browser-1.4.6.zip \
+java -jar verifier-cli-1.411-all.jar check-plugin build/distributions/claude-session-browser-1.4.7.zip \
   /Applications/PyCharm.app/Contents -verification-reports-dir /tmp/verifier-reports
 ```
 
@@ -639,6 +650,7 @@ itself. `since-build`/`until-build` in the descriptor should track `build.gradle
 | 1.4.4 | **Slash commands and a note for missing tools**: a typed `/context`, `/cost` or `/mcp` shows as your message and its answer (`system` / `local_command` line, `EntryKind.COMMAND_OUTPUT`, `CommandOutputRow`) shows under it, where both used to vanish; a failed call to a tool the panel does not have adds a `NoteRow` with an Open in Terminal button (`noteMissingTool`) whatever Claude says |
 | 1.4.5 | **The `/` menu**: typing `/` in the reply box lists Claude Code's commands (`SlashMenuPanel`, `SlashMenu`), read once per account and project from a short `claude -p` asked to `initialize` (`SlashCommandCatalog`), ranked by `SlashCommandSearch`; Tab or Enter completes, Enter sends a command already typed in full, Esc closes it before it stops a turn; `ClaudeBinaryLocator.commandLine` is the one place a `claude` command line is built |
 | 1.4.6 | **Artifact tools in the panel, a list that opens at once**: every `claude` the plugin starts gets `CLAUDE_CODE_ENTRYPOINT=claude-vscode`, which loads the Artifact tools and the `claude-artifacts` server (`PANEL_NOTE` and the missing-tool note no longer send people to a terminal for them); `ClaudeSessionScanner.shared` saves its summaries between IDE starts, reads a grown transcript on from `readBytes` and reads files in parallel (first list 6.7 s to 2.6 s, later starts 16 ms); a refresh with the same list only repaints and one with changes keeps the scroll position; the session cache server is pinned to `mcp<2`, since mcp 2 renamed `FastMCP` and the server crashed on start |
+| 1.4.7 | **Bare web addresses are links**: `Markdown.BARE_URL` lifts an address written out in a reply (not a `[text](address)` target, not in a code span) out like a code span, so the `_` and `*` in it are not read as italics, and puts it back as `<a href>`; a full stop or comma after it stays outside; `MarkdownTest`; **a calmer list and conversation**: project rows drop the count pill and the rule after the name, session rows grow to 52px with no divider, the play button is a muted triangle until pointed at, and hover or selection is an inset pill; Claude's replies lose their card (`Card(outlined = false)`), the speaker pill becomes a dot and "Claude" / "You", Copy shows under the pointer only, reply text is one size larger and rows sit 14px apart; `SessionListSnapshotTest` |
 
 ---
 

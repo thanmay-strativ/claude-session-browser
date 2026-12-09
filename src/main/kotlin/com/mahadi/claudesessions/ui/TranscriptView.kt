@@ -959,7 +959,7 @@ class TranscriptView(
  * unbroken line in a code block widens the whole transcript and every paragraph re-wraps to
  * that width instead of to the window.
  */
-private class MessageColumn : JBPanel<MessageColumn>(VerticalLayout(JBUI.scale(8))), Scrollable {
+private class MessageColumn : JBPanel<MessageColumn>(VerticalLayout(JBUI.scale(14))), Scrollable {
 
     init {
         border = JBUI.Borders.empty(14, 18)

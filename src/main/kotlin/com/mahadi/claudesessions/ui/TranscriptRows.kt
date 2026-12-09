@@ -2,7 +2,6 @@ package com.mahadi.claudesessions.ui
 
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
-import com.intellij.icons.AllIcons
 import com.intellij.ui.ColorUtil
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBPanel
@@ -101,11 +100,15 @@ internal fun formatDuration(millis: Long): String {
     }
 }
 
-/** A message from you or from Claude: the two speakers are the only rows that get a card of their own. */
+/**
+ * A message from you or from Claude. Yours sits in a tinted bubble; Claude's sits straight on the
+ * page, so a long session reads as a conversation instead of a stack of boxes.
+ */
 internal class MessageCard(val entry: TranscriptEntry, blocks: List<MarkdownBlock>) :
     Card(
         surface = if (entry.kind == EntryKind.USER) Ui.ACCENT_WASH else Ui.CARD_SURFACE,
         rail = if (entry.kind == EntryKind.USER) Ui.ACCENT else null,
+        outlined = entry.kind == EntryKind.USER,
     ),
     SearchableRow {
 
@@ -115,11 +118,11 @@ internal class MessageCard(val entry: TranscriptEntry, blocks: List<MarkdownBloc
 
     init {
         val isUser = entry.kind == EntryKind.USER
-        border = JBUI.Borders.empty(9, if (isUser) 16 else 12, 10, 12)
+        border = if (isUser) JBUI.Borders.empty(10, 16, 12, 14) else JBUI.Borders.empty(6, 12, 6, 12)
 
-        val badges = JBPanel<JBPanel<*>>(FlowLayout(FlowLayout.LEFT, JBUI.scale(6), 0)).apply {
+        val badges = JBPanel<JBPanel<*>>(FlowLayout(FlowLayout.LEFT, JBUI.scale(8), 0)).apply {
             isOpaque = false
-            add(if (isUser) RoleBadge("YOU", Ui.ROLE_YOU, AllIcons.General.User) else RoleBadge("CLAUDE", Ui.ROLE_CLAUDE, AllIcons.Actions.Lightning))
+            add(if (isUser) RoleBadge("You", Ui.ROLE_YOU) else RoleBadge("Claude", Ui.ROLE_CLAUDE))
             entry.timestampMillis?.let { millis ->
                 add(JBLabel(formatClock(millis)).apply {
                     font = JBFont.small()
@@ -129,9 +132,10 @@ internal class MessageCard(val entry: TranscriptEntry, blocks: List<MarkdownBloc
         }
         // FlowLayout keeps the chip at its own height; dropped straight into EAST, BorderLayout
         // would stretch it to the full height of the row.
+        val copy = if (entry.text.isNotBlank()) CopyChip("Copy") { entry.text } else null
         val actions = JBPanel<JBPanel<*>>(FlowLayout(FlowLayout.RIGHT, JBUI.scale(5), 0)).apply {
             isOpaque = false
-            if (entry.text.isNotBlank()) add(CopyChip("Copy") { entry.text })
+            copy?.let(::add)
         }
 
         add(
@@ -151,6 +155,30 @@ internal class MessageCard(val entry: TranscriptEntry, blocks: List<MarkdownBloc
             },
             BorderLayout.CENTER,
         )
+        copy?.let(::revealOnHover)
+    }
+
+    /**
+     * Copy waits until the pointer is over the message: shown on every message at once it was
+     * noise. Its room is kept while hidden, so the header does not move when it appears.
+     */
+    private fun revealOnHover(chip: JComponent) {
+        chip.parent.preferredSize = chip.parent.preferredSize
+        chip.isVisible = false
+        val listener = object : MouseAdapter() {
+            override fun mouseEntered(event: MouseEvent) {
+                chip.isVisible = true
+            }
+
+            override fun mouseExited(event: MouseEvent) {
+                chip.isVisible = getMousePosition(true) != null
+            }
+        }
+        fun listenTo(component: Component) {
+            component.addMouseListener(listener)
+            if (component is Container) component.components.forEach(::listenTo)
+        }
+        listenTo(this)
     }
 
     private fun imageRow(images: List<EntryImage>): JComponent =
@@ -750,16 +778,16 @@ internal class WorkedRow : JBLabel() {
 }
 
 /** Claude's reply as it is being written, replaced by the real message once that is saved. */
-internal class LiveReplyCard : Card(surface = Ui.CARD_SURFACE) {
+internal class LiveReplyCard : Card(surface = Ui.CARD_SURFACE, outlined = false) {
 
     private val body = JBPanel<JBPanel<*>>(VerticalLayout(JBUI.scale(6))).apply { isOpaque = false }
 
     init {
-        border = JBUI.Borders.empty(9, 12, 10, 12)
+        border = JBUI.Borders.empty(6, 12, 6, 12)
         add(
             JBPanel<JBPanel<*>>(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
                 isOpaque = false
-                add(RoleBadge("CLAUDE", Ui.ROLE_CLAUDE, AllIcons.Actions.Lightning))
+                add(RoleBadge("Claude", Ui.ROLE_CLAUDE))
             },
             BorderLayout.NORTH,
         )

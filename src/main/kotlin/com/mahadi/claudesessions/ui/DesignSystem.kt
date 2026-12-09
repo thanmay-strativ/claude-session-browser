@@ -219,12 +219,15 @@ internal class Hairline(private val inset: Int = 0) : JComponent() {
  * A raised rounded surface — the unit every section groups its content into.
  *
  * [rail] paints a rounded accent along the left edge instead of a hard border line, which is
- * how one speaker is marked out from another without giving it a second colour.
+ * how one speaker is marked out from another without giving it a second colour. Without
+ * [outlined] there is no surface or edge at all, only the rail when one is set: Claude's replies
+ * sit straight on the page, so the conversation is not a stack of boxes.
  */
 internal open class Card(
     private val radius: Int = Ui.RADIUS,
     surface: Color = Ui.CARD_SURFACE,
     rail: Color? = null,
+    private val outlined: Boolean = true,
 ) : JBPanel<Card>(BorderLayout()) {
 
     /** Settable so a card can be marked out after it is built (the current search hit, say). */
@@ -254,16 +257,23 @@ internal open class Card(
         val canvas = Ui.antialiased(graphics.create())
         try {
             val scaledRadius = JBUI.scale(radius)
-            canvas.color = surface
-            canvas.fillRoundRect(0, 0, width - 1, height - 1, scaledRadius, scaledRadius)
-            canvas.color = Ui.CARD_BORDER
-            canvas.drawRoundRect(0, 0, width - 1, height - 1, scaledRadius, scaledRadius)
-            rail?.let {
-                val railWidth = JBUI.scale(3)
-                canvas.color = it
-                canvas.fillRoundRect(0, 0, railWidth * 2, height - 1, railWidth * 2, railWidth * 2)
+            val railWidth = JBUI.scale(3)
+            if (outlined) {
                 canvas.color = surface
-                canvas.fillRect(railWidth, 0, railWidth, height - 1)
+                canvas.fillRoundRect(0, 0, width - 1, height - 1, scaledRadius, scaledRadius)
+                canvas.color = Ui.CARD_BORDER
+                canvas.drawRoundRect(0, 0, width - 1, height - 1, scaledRadius, scaledRadius)
+                rail?.let {
+                    canvas.color = it
+                    canvas.fillRoundRect(0, 0, railWidth * 2, height - 1, railWidth * 2, railWidth * 2)
+                    canvas.color = surface
+                    canvas.fillRect(railWidth, 0, railWidth, height - 1)
+                }
+            } else {
+                rail?.let {
+                    canvas.color = it
+                    canvas.fillRoundRect(0, 0, railWidth, height - 1, railWidth, railWidth)
+                }
             }
         } finally {
             canvas.dispose()
@@ -319,28 +329,24 @@ internal class StatTile(value: String, label: String, accent: Color) : Card(8) {
 }
 
 /**
- * Who is speaking: a filled pill in the role's colour, carrying an icon and the role name.
+ * Who is speaking: a small dot in the role's colour, then the name ("Claude", "You") in ink.
  *
- * The colour arrives as the fill and the icon, never as the text — small text in a mid-tone hue
- * misses 4.5:1 against any surface it sits on, so the label stays in ink and the colour does its
- * work around it.
+ * The colour is the dot, never the text: small text in a mid-tone hue misses 4.5:1 against any
+ * surface it sits on. This was a filled pill with an icon and the name in capitals, and on every
+ * message of a long session it was the loudest thing on screen, louder than what was said.
  */
 internal class RoleBadge(
     private val text: String,
     private val tone: Color,
-    private val icon: Icon,
 ) : JComponent() {
 
-    private val horizontalPadding = JBUI.scale(7)
-    private val gap = JBUI.scale(4)
+    private val dot = JBUI.scale(7)
+    private val gap = JBUI.scale(6)
 
     init {
         font = JBFont.small().asBold()
         val metrics = getFontMetrics(font)
-        preferredSize = Dimension(
-            horizontalPadding * 2 + icon.iconWidth + gap + metrics.stringWidth(text),
-            maxOf(metrics.height, icon.iconHeight) + JBUI.scale(5),
-        )
+        preferredSize = Dimension(dot + gap + metrics.stringWidth(text), metrics.height + JBUI.scale(4))
     }
 
     override fun getMaximumSize(): Dimension = preferredSize
@@ -348,19 +354,13 @@ internal class RoleBadge(
     override fun paintComponent(graphics: Graphics) {
         val canvas = Ui.antialiased(graphics.create())
         try {
-            canvas.color = ColorUtil.withAlpha(tone, 0.18)
-            canvas.fillRoundRect(0, 0, width, height, height, height)
-
-            icon.paintIcon(this, canvas, horizontalPadding, (height - icon.iconHeight) / 2)
+            canvas.color = tone
+            canvas.fillOval(0, (height - dot) / 2, dot, dot)
 
             canvas.font = font
             val metrics = canvas.fontMetrics
             canvas.color = Ui.ink
-            canvas.drawString(
-                text,
-                horizontalPadding + icon.iconWidth + gap,
-                (height - metrics.height) / 2 + metrics.ascent,
-            )
+            canvas.drawString(text, dot + gap, (height - metrics.height) / 2 + metrics.ascent)
         } finally {
             canvas.dispose()
         }

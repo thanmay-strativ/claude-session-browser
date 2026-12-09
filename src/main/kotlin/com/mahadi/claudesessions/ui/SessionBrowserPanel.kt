@@ -80,8 +80,8 @@ private val LOG = logger<SessionBrowserPanel>()
 
 private const val RUNNING_WINDOW_MILLIS = 20_000L
 private const val NEW_SESSION_FOLDER_LIMIT = 8
-private const val SESSION_ROW_HEIGHT = 40
-private const val GROUP_ROW_HEIGHT = 26
+private const val SESSION_ROW_HEIGHT = 52
+private const val GROUP_ROW_HEIGHT = 36
 private const val INDENT_PER_LEVEL = 20
 
 /**
@@ -92,7 +92,7 @@ private const val INDENT_PER_LEVEL = 20
  * viewport width the tree caches, so the painted arrow and its hit target could disagree — and it
  * put the arrow underneath the overlay scrollbar besides.
  */
-private fun resumeZoneWidth(): Int = JBUI.scale(24)
+private fun resumeZoneWidth(): Int = JBUI.scale(28)
 
 /**
  * Space to keep clear at the right of a row.
@@ -107,7 +107,7 @@ private fun scrollbarReserve(tree: JTree): Int {
     return maxOf(barWidth, JBUI.scale(12)) + JBUI.scale(4)
 }
 
-private data class ProjectGroup(
+internal data class ProjectGroup(
     val name: String,
     val path: String,
     val sessions: List<ClaudeSession>,
@@ -1018,8 +1018,9 @@ internal class SessionRowRenderer : JComponent(), TreeCellRenderer {
         val canvas = Ui.antialiased(graphics.create())
         try {
             if (isSelected || isHovered) {
+                val inset = JBUI.scale(2)
                 canvas.color = if (isSelected) UIUtil.getTreeSelectionBackground(hasTreeFocus) else Ui.HOVER_WASH
-                canvas.fillRoundRect(0, 0, width, height, JBUI.scale(6), JBUI.scale(6))
+                canvas.fillRoundRect(0, inset, width, height - inset * 2, JBUI.scale(8), JBUI.scale(8))
             }
             group?.let { paintGroup(canvas, it) }
             session?.let { paintSession(canvas, it) }
@@ -1029,39 +1030,31 @@ internal class SessionRowRenderer : JComponent(), TreeCellRenderer {
     }
 
     /**
-     * Project name, a count pill, then a hairline running to the row's end.
+     * Project name, then how many sessions it holds in muted text.
      *
-     * The rule is what separates one project from the sessions of the one above it —
-     * previously the two levels were told apart by weight alone, which at a glance made
-     * a long list read as undifferentiated.
+     * Projects are told apart from their sessions by weight, the open arrow and the air of a taller
+     * row. A count pill and a rule running to the row's end did the same job with ink, and twenty
+     * closed projects read as a ruled sheet.
      */
     private fun paintGroup(canvas: Graphics2D, group: ProjectGroup) {
-        canvas.font = JBFont.label().asBold()
-        val metrics = canvas.fontMetrics
+        val nameFont = JBFont.label().asBold()
+        val metrics = canvas.getFontMetrics(nameFont)
         val baseline = (height - metrics.height) / 2 + metrics.ascent
 
-        canvas.color = primaryInk()
-        canvas.drawString(group.name, 0, baseline)
-
         val countLabel = "${group.sessions.size}"
-        canvas.font = JBFont.small()
-        val countMetrics = canvas.fontMetrics
-        val pillLeft = metrics.stringWidth(group.name) + JBUI.scale(8)
-        val pillWidth = countMetrics.stringWidth(countLabel) + JBUI.scale(10)
-        val pillHeight = countMetrics.height + JBUI.scale(1)
-        val pillTop = (height - pillHeight) / 2
+        val countFont = JBFont.label()
+        val countWidth = canvas.getFontMetrics(countFont).stringWidth(countLabel)
+        val gap = JBUI.scale(8)
+        val nameRoom = width - JBUI.scale(4) - gap - countWidth
 
-        canvas.color = if (isSelected) selectedChipSurface() else Ui.CHIP_SURFACE
-        canvas.fillRoundRect(pillLeft, pillTop, pillWidth, pillHeight, pillHeight, pillHeight)
+        canvas.font = nameFont
+        canvas.color = primaryInk()
+        val name = truncate(group.name, nameRoom, metrics)
+        canvas.drawString(name, 0, baseline)
+
+        canvas.font = countFont
         canvas.color = secondaryInk()
-        canvas.drawString(countLabel, pillLeft + JBUI.scale(5), pillTop + countMetrics.ascent)
-
-        val ruleLeft = pillLeft + pillWidth + JBUI.scale(8)
-        val ruleRight = width - JBUI.scale(4)
-        if (ruleRight > ruleLeft) {
-            canvas.color = Ui.CARD_BORDER
-            canvas.drawLine(ruleLeft, height / 2, ruleRight, height / 2)
-        }
+        canvas.drawString(countLabel, metrics.stringWidth(name) + gap, baseline)
     }
 
     private fun paintSession(canvas: Graphics2D, session: ClaudeSession) {
@@ -1070,9 +1063,10 @@ internal class SessionRowRenderer : JComponent(), TreeCellRenderer {
         val titleMetrics = canvas.getFontMetrics(titleFont)
         val metaMetrics = canvas.getFontMetrics(metaFont)
 
-        val topPadding = JBUI.scale(6)
-        val titleBaseline = topPadding + titleMetrics.ascent
-        val metaBaseline = titleBaseline + JBUI.scale(4) + metaMetrics.ascent
+        val lineGap = JBUI.scale(5)
+        val blockTop = (height - titleMetrics.height - lineGap - metaMetrics.height) / 2
+        val titleBaseline = blockTop + titleMetrics.ascent
+        val metaBaseline = blockTop + titleMetrics.height + lineGap + metaMetrics.ascent
         val contentLeft = resumeZoneWidth()
 
         paintResumeButton(canvas)
@@ -1097,20 +1091,6 @@ internal class SessionRowRenderer : JComponent(), TreeCellRenderer {
         canvas.drawString(meta, metaLeft, metaBaseline)
 
         paintChips(canvas, metaLeft + metaMetrics.stringWidth(meta) + JBUI.scale(6), metaBaseline, metaMetrics)
-        paintRowDivider(canvas, contentLeft)
-    }
-
-    /**
-     * A one-pixel rule along the bottom of each row, indented to the text column.
-     *
-     * Unscaled height keeps it a true hairline on HiDPI, and it is skipped while the row
-     * is selected — the selection fill already bounds the row, so a line inside it would
-     * read as an artefact.
-     */
-    private fun paintRowDivider(canvas: Graphics2D, left: Int) {
-        if (isSelected || isHovered) return
-        canvas.color = Ui.HAIRLINE
-        canvas.fillRect(left, height - 1, width - left - JBUI.scale(4), 1)
     }
 
     /**
@@ -1241,24 +1221,35 @@ internal class SessionRowRenderer : JComponent(), TreeCellRenderer {
      * A play button rather than a bare glyph: a 9px triangle on its own gave no sense of being
      * clickable, and its target was easy to miss. The disc fills the leading zone and is centred
      * across both text lines.
+     *
+     * At rest it is a muted triangle with no disc: a green disc on every row put colour on all of
+     * them, and the one row that is running (its green "Active" dot) no longer stood out. The disc
+     * and the green come back on the row under the pointer, and on the selected row.
      */
     private fun paintResumeButton(canvas: Graphics2D) {
-        val full = JBUI.scale(18)
+        val full = JBUI.scale(20)
         val diameter = if (resumePressed) full - JBUI.scale(3) else full
-        val left = JBUI.scale(1) + (full - diameter) / 2
+        val left = (full - diameter) / 2
         val top = (height - diameter) / 2
+        val raised = isHovered || isSelected || resumeHighlighted
 
-        canvas.color = when {
-            resumeHighlighted -> ColorUtil.withAlpha(if (isSelected) primaryInk() else Ui.GOOD, if (isSelected) 0.30 else 0.22)
-            isSelected -> selectedChipSurface()
-            else -> Ui.CHIP_SURFACE
+        if (raised) {
+            canvas.color = when {
+                resumeHighlighted -> ColorUtil.withAlpha(if (isSelected) primaryInk() else Ui.GOOD, if (isSelected) 0.30 else 0.22)
+                isSelected -> selectedChipSurface()
+                else -> Ui.CHIP_SURFACE
+            }
+            canvas.fillOval(left, top, diameter, diameter)
         }
-        canvas.fillOval(left, top, diameter, diameter)
 
         val size = diameter * 8 / 18
         val glyphLeft = left + (diameter - size) / 2 + JBUI.scale(1)
         val glyphTop = top + (diameter - size) / 2
-        canvas.color = if (isSelected) primaryInk() else Ui.GOOD
+        canvas.color = when {
+            isSelected -> primaryInk()
+            raised -> Ui.GOOD
+            else -> ColorUtil.withAlpha(Ui.inkMuted, 0.55)
+        }
         canvas.fillPolygon(
             intArrayOf(glyphLeft, glyphLeft + size, glyphLeft),
             intArrayOf(glyphTop, glyphTop + size / 2, glyphTop + size),

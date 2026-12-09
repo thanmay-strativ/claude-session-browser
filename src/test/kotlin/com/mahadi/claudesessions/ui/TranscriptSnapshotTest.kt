@@ -56,6 +56,18 @@ class TranscriptSnapshotTest : BasePlatformTestCase() {
         assertTrue("Snapshot was not written to $target", target.toFile().length() > 1000)
     }
 
+    fun testAMessageShowsCopyOnlyUnderThePointerAndKeepsItsRoom() {
+        val view = openView(1)
+        val card = all(view, MessageCard::class.java).first()
+        val headerCopy = all(card, CopyChip::class.java).first()
+
+        assertFalse("Copy is hidden until the pointer is over the message", headerCopy.isVisible)
+        assertTrue(
+            "its room is kept, so the header does not move when it shows",
+            headerCopy.parent.preferredSize.width >= headerCopy.preferredSize.width,
+        )
+    }
+
     fun testJumpPillSitsAtTheBottomOfTheConversation() {
         val view = openView(3)
         val pill = all(view, JumpToLatestPill::class.java).single()

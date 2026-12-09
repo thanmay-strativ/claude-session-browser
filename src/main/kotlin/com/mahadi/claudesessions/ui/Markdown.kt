@@ -32,6 +32,9 @@ internal object Markdown {
     /** Marks where an inline code span was lifted out. Cannot occur in text: it is a control char. */
     private const val CODE_MARK = '\u0001'
 
+    /** Marks where a bare web address was lifted out, the same way. */
+    private const val URL_MARK = '\u0002'
+
     private val FENCE = Regex("^\\s{0,3}```+\\s*([A-Za-z0-9_+#.-]*)\\s*$")
     private val HEADING = Regex("^\\s*(#{1,6})\\s+(.*)$")
     private val BULLET = Regex("^(\\s*)[-*+]\\s+(.*)$")
@@ -45,6 +48,14 @@ internal object Markdown {
     private val ITALIC_STAR = Regex("(?<![\\w*])\\*(?!\\s)([^*\\n]+?)(?<!\\s)\\*(?![\\w*])")
     private val ITALIC_UNDERSCORE = Regex("(?<![\\w_])_(?!\\s)([^_\\n]+?)(?<!\\s)_(?![\\w_])")
     private val LINK = Regex("\\[([^\\]\\n]+)\\]\\(([^)\\s]+)\\)")
+
+    /**
+     * A web address written out as it is, such as an artifact link Claude prints after publishing.
+     * Not one that is already the target or text of a `[text](address)` link. It stops at a space,
+     * bracket, quote or escaped angle bracket, and a full stop or comma after it ends the sentence,
+     * not the address. Runs on escaped text, so `&` in a query is already `&amp;`.
+     */
+    private val BARE_URL = Regex("(?<![\\w\\[\"'=/])(?<!\\]\\()https?://(?:(?!&gt;|&lt;)[^\\s()\\[\\]\"'])*(?<![.,:;!?*_])")
 
     fun parse(text: String): List<MarkdownBlock> {
         val blocks = ArrayList<MarkdownBlock>()
@@ -224,14 +235,20 @@ internal object Markdown {
      * Code is lifted out before anything else runs and put back last, so `**` inside a code span
      * stays literal — otherwise a shell snippet gets silently bolded and no longer says what the
      * author typed. Bold runs before italic for the same reason in reverse: `**` must be claimed
-     * before a single-asterisk rule can bite into it.
+     * before a single-asterisk rule can bite into it. A bare web address is lifted out next, so
+     * the `_` and `*` inside one stay part of the address instead of turning into italics.
      */
     private fun inlineHtml(raw: String): String {
         val codeSpans = ArrayList<String>()
+        val addresses = ArrayList<String>()
         var working = escapeHtml(raw)
         working = CODE_SPAN.replace(working) { match ->
             codeSpans.add(match.groupValues[1])
             "$CODE_MARK${codeSpans.size - 1}$CODE_MARK"
+        }
+        working = BARE_URL.replace(working) { match ->
+            addresses.add(match.value)
+            "$URL_MARK${addresses.size - 1}$URL_MARK"
         }
         working = BOLD.replace(working) { "<b>${it.groupValues[1]}</b>" }
         working = ITALIC_STAR.replace(working) { "<i>${it.groupValues[1]}</i>" }
@@ -239,6 +256,9 @@ internal object Markdown {
         working = LINK.replace(working) { "<a href=\"${it.groupValues[2]}\">${it.groupValues[1]}</a>" }
         codeSpans.forEachIndexed { index, code ->
             working = working.replace("$CODE_MARK$index$CODE_MARK", "<code>$code</code>")
+        }
+        addresses.forEachIndexed { index, address ->
+            working = working.replace("$URL_MARK$index$URL_MARK", "<a href=\"$address\">$address</a>")
         }
         return working
     }

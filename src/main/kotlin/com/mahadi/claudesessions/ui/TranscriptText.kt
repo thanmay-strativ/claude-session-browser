@@ -109,7 +109,7 @@ internal class ProseText(html: String) : WrappedTextPane() {
         editorKit = HTMLEditorKitBuilder.simple()
         putClientProperty(HONOR_DISPLAY_PROPERTIES, true)
         configure()
-        font = UIUtil.getLabelFont()
+        font = JBFont.label().biggerOn(1f)
         foreground = Ui.ink
         // The stylesheet travels inside the document. Adding rules to the kit's sheet instead
         // would reach every other HTML pane in the IDE — that sheet is shared.
@@ -125,11 +125,11 @@ internal class ProseText(html: String) : WrappedTextPane() {
 
     private fun styles(): String = """
         body { margin: 0; }
-        p { margin: 0 0 7 0; }
-        ol, ul { margin: 2 0 7 20; }
-        li { margin: 0 0 4 0; }
-        blockquote { margin: 2 0 7 12; }
-        table { margin: 3 0 7 0; }
+        p { margin: 0 0 10 0; }
+        ol, ul { margin: 2 0 10 20; }
+        li { margin: 0 0 5 0; }
+        blockquote { margin: 2 0 10 12; }
+        table { margin: 3 0 10 0; }
         code { font-family: monospace; }
         a { color: #${ColorUtil.toHex(Ui.ACCENT)}; }
     """.trimIndent()

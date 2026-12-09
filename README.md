@@ -5,7 +5,7 @@ left-hand tool window, grouped by project. Open a session as a live conversation
 to it from the IDE, start a new one, resume it in a terminal tab, organise it with tags, see
 where your time actually went, and optionally let Claude search your own history.
 
-Current version: **1.4.6**. Built against IntelliJ IDEA Community 2025.2, compatible with
+Current version: **1.4.7**. Built against IntelliJ IDEA Community 2025.2, compatible with
 builds 242–299.\* (so it loads in PyCharm 2026.2, Community and Professional).
 
 ---
