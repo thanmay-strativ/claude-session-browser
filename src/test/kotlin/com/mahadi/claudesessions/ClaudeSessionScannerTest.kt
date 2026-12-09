@@ -65,4 +65,61 @@ class ClaudeSessionScannerTest : BasePlatformTestCase() {
 
         assertTrue(scanner.scan().isEmpty())
     }
+
+    private fun append(text: String) {
+        Files.writeString(transcript, text, java.nio.file.StandardOpenOption.APPEND)
+        Files.setLastModifiedTime(transcript, FileTime.fromMillis(Files.getLastModifiedTime(transcript).toMillis() + 5_000))
+    }
+
+    fun testAGrownFileAddsItsNewLinesToWhatWasAlreadyRead() {
+        write("Alpha title")
+        assertEquals(2, scanner.scan().single().messageCount)
+
+        append(
+            """{"type":"user","cwd":"/elsewhere","message":{"role":"user","content":"second question"}}""" + "\n" +
+                """{"type":"ai-title","aiTitle":"Beta title"}""" + "\n",
+        )
+        val session = scanner.scan().single()
+
+        assertEquals(3, session.messageCount)
+        assertEquals("the newest title wins", "Beta title", session.title)
+        assertEquals("the first prompt stays the first one", "hello there", session.firstPrompt)
+        assertEquals("the first folder stays the first one", "app", session.projectName)
+    }
+
+    fun testAHalfWrittenLastLineIsCountedOnceItIsFinished() {
+        write("Alpha title")
+        append("""{"type":"user","message":{"role":"user",""")
+        assertEquals("a line still being written is not counted", 2, scanner.scan().single().messageCount)
+
+        append(""""content":"done"}}""" + "\n")
+
+        assertEquals(3, scanner.scan().single().messageCount)
+    }
+
+    fun testAFileThatShrankIsReadFromTheStart() {
+        write("Alpha title")
+        append("""{"type":"user","message":{"role":"user","content":"more"}}""" + "\n")
+        assertEquals(3, scanner.scan().single().messageCount)
+
+        write("Gamma title")
+        Files.setLastModifiedTime(transcript, FileTime.fromMillis(System.currentTimeMillis() + 60_000))
+        val session = scanner.scan().single()
+
+        assertEquals(2, session.messageCount)
+        assertEquals("Gamma title", session.title)
+    }
+
+    fun testSavedSummariesLetTheNextStartSkipReading() {
+        val cacheFile = Files.createTempDirectory("scanner-cache").resolve("summaries.json").toFile()
+        write("Alpha title")
+        val original = Files.getLastModifiedTime(transcript)
+        assertEquals("Alpha title", ClaudeSessionScanner(cacheFile) { root }.scan().single().title)
+
+        write("Omega title")
+        Files.setLastModifiedTime(transcript, original)
+        val nextStart = ClaudeSessionScanner(cacheFile) { root }
+
+        assertEquals("a new scanner uses the saved summary of an unchanged file", "Alpha title", nextStart.scan().single().title)
+    }
 }

@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Local searchable SQLite cache of Claude Code sessions, exposed over MCP"
 requires-python = ">=3.11"
 dependencies = [
-    "mcp>=1.2.0",
+    "mcp>=1.2.0,<2",
 ]
 
 [project.scripts]

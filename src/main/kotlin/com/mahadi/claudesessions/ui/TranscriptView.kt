@@ -662,16 +662,16 @@ class TranscriptView(
     }
 
     /**
-     * This box runs Claude Code without a terminal, so a few tools do not exist here (the Artifact
-     * tools, connectors that need signing in). Claude is told so, but it does not always say it, so
-     * the first failed call to each such tool gets a note with the way out, whatever Claude replies.
+     * This box runs Claude Code without a terminal, so a few tools do not exist here (connectors that
+     * need signing in). Claude is told so, but it does not always say it, so the first failed call to
+     * each such tool gets a note with the way out, whatever Claude replies.
      */
     private fun noteMissingTool(result: TranscriptEntry) {
         if (!result.isError) return
         val toolName = MISSING_TOOL.find(result.text)?.groupValues?.get(1) ?: return
         if (!missingToolsNoted.add(toolName)) return
-        val text = "$toolName is not available in this panel. Some tools, such as the Artifact tools and " +
-            "connectors that need signing in, only work in a terminal session. Open this conversation in a terminal to use it."
+        val text = "$toolName is not available in this panel. Some tools, such as connectors that need " +
+            "signing in, only work in a terminal session. Open this conversation in a terminal to use it."
         addRow(NoteRow(text, Ui.ACCENT, openInTerminalButton()))
         afterAppend()
     }

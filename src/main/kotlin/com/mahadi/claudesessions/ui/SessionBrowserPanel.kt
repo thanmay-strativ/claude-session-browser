@@ -132,7 +132,7 @@ class SessionBrowserPanel(
     private val project: Project,
 ) : JBPanel<SessionBrowserPanel>(BorderLayout()) {
 
-    private val scanner = ClaudeSessionScanner()
+    private val scanner = ClaudeSessionScanner.shared
     private val rootNode = DefaultMutableTreeNode()
     private val treeModel = DefaultTreeModel(rootNode)
     private val tree = Tree(treeModel)
@@ -764,7 +764,8 @@ class SessionBrowserPanel(
      * [keepView] leaves the groups you opened open and the selected rows selected, which is what a
      * refresh of the same list should do; switching account or folder starts the view afresh.
      * [showBusy] is off for the timer, because a scan that usually takes milliseconds would
-     * otherwise flash a spinner every few seconds.
+     * otherwise flash a spinner every few seconds. A refresh that finds the same list only repaints,
+     * so the relative times stay fresh without the tree being rebuilt under the pointer.
      */
     private fun reload(keepView: Boolean = false, showBusy: Boolean = true) {
         if (showBusy) {
@@ -778,10 +779,11 @@ class SessionBrowserPanel(
                 emptyList()
             }
             ApplicationManager.getApplication().invokeLater {
+                val unchanged = keepView && sessions == allSessions
                 allSessions = sessions
                 tree.setPaintBusy(false)
                 tree.emptyText.text = if (sessions.isEmpty()) "No Claude sessions found" else "No matches"
-                rebuildTree(searchField.text, keepView)
+                if (unchanged) tree.repaint() else rebuildTree(searchField.text, keepView)
             }
         }
     }
@@ -840,9 +842,14 @@ class SessionBrowserPanel(
         }
     }
 
+    /**
+     * With [keepView] the list stays where it was scrolled: opening the groups again would otherwise
+     * scroll the tree (JTree scrolls to show what it opens), so the list jumped on every refresh.
+     */
     private fun rebuildTree(rawFilter: String?, keepView: Boolean = false) {
         val filter = rawFilter?.trim()?.lowercase().orEmpty()
         val previousExpansion = if (keepView) groupExpansion() else null
+        val previousScroll = if (keepView) treeScroll.viewport.viewPosition else null
         val selectedIds = if (keepView) selectedSessions().map { it.sessionId }.toSet() else emptySet()
         val filtered = allSessions.filter { session ->
             matchesQuickFilters(session) &&
@@ -881,6 +888,7 @@ class SessionBrowserPanel(
             rootNode.childCount > 0 -> tree.expandPath(TreePath(arrayOf<Any>(rootNode, rootNode.getChildAt(0))))
         }
         restoreSelection(selectedIds)
+        previousScroll?.let { treeScroll.viewport.viewPosition = it }
         updateHover(tree.mousePosition)
     }
 

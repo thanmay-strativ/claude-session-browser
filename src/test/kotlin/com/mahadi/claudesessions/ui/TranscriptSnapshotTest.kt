@@ -171,8 +171,8 @@ class TranscriptSnapshotTest : BasePlatformTestCase() {
     }
 
     fun testMissingToolNoteSnapshot() {
-        val text = "mcp__claude-artifacts__get_artifact is not available in this panel. Some tools, such as the Artifact tools and " +
-            "connectors that need signing in, only work in a terminal session. Open this conversation in a terminal to use it."
+        val text = "mcp__claude_ai_Slack__slack_send_message is not available in this panel. Some tools, such as connectors that " +
+            "need signing in, only work in a terminal session. Open this conversation in a terminal to use it."
         listOf(800 to "wide", 460 to "narrow").forEach { (width, name) ->
             val button = javax.swing.JButton("Open in Terminal", com.intellij.icons.AllIcons.Actions.Execute)
             val column = JPanel(com.intellij.ui.components.panels.VerticalLayout(8)).apply {

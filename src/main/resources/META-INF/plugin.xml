@@ -49,6 +49,18 @@
     ]]></description>
 
     <change-notes><![CDATA[
+        <h4>1.4.6</h4>
+        <ul>
+            <li>The Artifact tools work in the panel: Claude can publish and update artifacts without
+                you opening a terminal</li>
+            <li>The session list opens at once: what was read is saved, so after an IDE restart the
+                list shows in a moment instead of seconds, and a session that is still being written is
+                read only from where the last read stopped</li>
+            <li>The list no longer jumps on its own: a refresh that finds nothing new leaves it alone,
+                and one that does keeps your scroll position</li>
+            <li>Session search (the claude-sessions server) starts again: it had picked up a new major
+                version of its mcp library that it cannot run on, and is now kept on version 1</li>
+        </ul>
         <h4>1.4.5</h4>
         <ul>
             <li>Type / in the reply box to open a menu of Claude Code's commands, your own and those

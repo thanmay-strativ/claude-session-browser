@@ -51,7 +51,7 @@ build.gradle.kts                 version, IntelliJ platform deps, MCP bundling t
 updatePlugins.xml                 custom repository descriptor for in-IDE auto-update (§5)
 src/main/resources/META-INF/plugin.xml   description + change-notes (bump with the version)
 src/main/kotlin/com/mahadi/claudesessions/
-  ui/SessionBrowserPanel.kt      1279  tool window: toolbar, tree, painted row renderer (hover and press feedback), context menu, New session
+  ui/SessionBrowserPanel.kt      1287  tool window: toolbar, tree, painted row renderer (hover and press feedback), context menu, New session
   ui/StatsView.kt                 664  stats dialog + all chart components
   ui/SessionSettingsDialog.kt     349  environment (account) editor
   ui/DesignSystem.kt              854  validated palette, Card, Chip, ActionChip, OverflowRowLayout, StatTile, bar primitives
@@ -74,7 +74,7 @@ src/main/kotlin/com/mahadi/claudesessions/
   SessionMetadataStore.kt         291  metadata.json read/write, environments, active account
   UsageStatsService.kt            189  per-account usage from transcripts (14-day window)
   SessionResumer.kt               182  opens claude --resume in a terminal tab
-  ClaudeSessionScanner.kt         190  transcript -> ClaudeSession list, remembers files that did not change
+  ClaudeSessionScanner.kt         290  transcript -> ClaudeSession list, saved between IDE starts, grown files read on
   ClaudeChatProcess.kt            331  the headless claude process behind the reply box, and the note it gives Claude about having no terminal
   TranscriptTail.kt                78  follows a growing transcript, parsing only whole new lines
   NewSession.kt                    40  a session id and transcript path before the file exists
@@ -124,9 +124,15 @@ Total: ~10,300 lines Kotlin (plus ~700 of tests under `src/test`), ~1,700 lines 
   export Markdown, copy id, copy resume command, reveal in Finder, delete (single or
   multi-selection).
 - Auto-refresh every 10s (toggleable, `SessionSettings.autoRefreshSeconds()`); stops when the
-  panel is not displayable. A refresh keeps the groups you opened and the selected rows, shows
-  no spinner, and `ClaudeSessionScanner` only re-reads a transcript whose size or modified
-  time changed (a custom title is applied at read time, so renaming does not need the file).
+  panel is not displayable. A refresh keeps the groups you opened, the selected rows and the scroll
+  position (JTree scrolls to show a group it opens, which made the list jump), shows no spinner, and
+  one that finds the same list only repaints. `ClaudeSessionScanner.shared` serves every window: it
+  only re-reads a transcript whose size or modified time changed, reads a grown one on from where the
+  last whole line ended (`readBytes`; a file that shrank or changed without growing is read from the
+  start), reads files in parallel, and saves its summaries to
+  `~/.claude-session-browser/session-summaries-v1.json` at most once a minute. On 717 transcripts
+  (1.5 GB) that took the first list from 6.7 s to 2.6 s, and every later IDE start to 16 ms. A custom
+  title is applied at read time, so renaming does not need the file.
 - **+ New session** (second toolbar row): a menu of this project's folder and the folders
   sessions already exist in, plus Choose folder. It opens an empty conversation tab; the
   session is created by the first message.
@@ -162,12 +168,16 @@ so a session running in a terminal appears here as it happens.
   ever sends (it is greyed out while Claude works with nothing typed; it had a stop square in 1.4.2 and
   earlier). While a turn runs the hint under the box reads "Ctrl+C to stop", since the button no longer
   says it.
-- **What the panel cannot do.** The process is `claude -p`, so Claude Code reports itself as `sdk-cli`.
-  Checked on the sessions of one account: the Artifact tools (`Artifact`, `mcp__claude-artifacts__*`) appear
-  only in `cli` (terminal) entries and never in `sdk-cli` ones, and the `init` event of the panel's own
-  command lists none of them. Setting `CLAUDE_CODE_ENTRYPOINT=cli` for the child did not add them. The
-  `claude.ai` connectors that need signing in show as `needs-auth` here, since there is no way to run the
-  sign-in. So these cannot be switched on from the plugin. `PANEL_NOTE` (passed with
+- **What the panel cannot do, and the Artifact tools.** Claude Code loads some tools only for some
+  apps, and tells them apart by `CLAUDE_CODE_ENTRYPOINT`. A `claude -p` reports itself as `sdk-cli`, which
+  leaves out the Artifact tools (`Artifact`, `ArtifactComments`, `ArtifactData`) and the `claude-artifacts`
+  server (`mcp__claude-artifacts__*`); `cli` under `-p` does not add them either. `claude-vscode`, the IDE
+  chat panel this plugin works like, does: `ClaudeBinaryLocator.commandLine` sets it for every `claude` the
+  plugin starts (chat, `/usage`, the `/` menu). Checked with Claude Code 2.1.339 by diffing the `init`
+  event: the only differences were those tools, a few artifact skills (slides, whiteboard, diagrams) and
+  `ultrathink`; a real `mcp__claude-artifacts__list_types` call worked, and AskUserQuestion still arrives
+  as a `can_use_tool` request. The `claude.ai` connectors that need signing in still show as
+  `needs-auth`, since there is no way to run the sign-in here. `PANEL_NOTE` (passed with
   `--append-system-prompt`) tells Claude this, so it answers in one line and points at **Open in
   Terminal** instead of guessing, advising `/mcp`, and retrying. The `init` event is also where to look
   when a tool seems missing: it lists `tools`, `mcp_servers` with a status each, and `terminal_slash_commands`
@@ -445,7 +455,7 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21     # JVM 21 is required
 ### Install into the running IDE
 
 ```bash
-# use the folder named after the PyCharm you run (PyCharm2026.3 as of 1.4.5)
+# use the folder named after the PyCharm you run (PyCharm2026.3 as of 1.4.6)
 PLUGINS="$HOME/Library/Application Support/JetBrains/PyCharm2026.3/plugins"
 rm -rf "$PLUGINS/claude-session-browser"
 unzip -q -o build/distributions/claude-session-browser-<version>.zip -d "$PLUGINS"
@@ -547,7 +557,7 @@ Verifier directly instead. Download `verifier-cli-<version>-all.jar` from Maven 
 **one line**:
 
 ```bash
-java -jar verifier-cli-1.411-all.jar check-plugin build/distributions/claude-session-browser-1.4.5.zip \
+java -jar verifier-cli-1.411-all.jar check-plugin build/distributions/claude-session-browser-1.4.6.zip \
   /Applications/PyCharm.app/Contents -verification-reports-dir /tmp/verifier-reports
 ```
 
@@ -628,6 +638,7 @@ itself. `since-build`/`until-build` in the descriptor should track `build.gradle
 | 1.4.3 | **Stop only by Ctrl+C, and fewer dead ends**: the round button never turns into a stop square any more (it only sends) and the hint under the box says "Ctrl+C to stop" while Claude works; the chat process gets `PANEL_NOTE` so Claude explains that the Artifact tools, sign-in connectors and `/mcp` need a terminal and points to Open in Terminal; `McpRuntime.isBroken()` rebuilds the session search venv when its Python link dangles, and the Health tab reports it |
 | 1.4.4 | **Slash commands and a note for missing tools**: a typed `/context`, `/cost` or `/mcp` shows as your message and its answer (`system` / `local_command` line, `EntryKind.COMMAND_OUTPUT`, `CommandOutputRow`) shows under it, where both used to vanish; a failed call to a tool the panel does not have adds a `NoteRow` with an Open in Terminal button (`noteMissingTool`) whatever Claude says |
 | 1.4.5 | **The `/` menu**: typing `/` in the reply box lists Claude Code's commands (`SlashMenuPanel`, `SlashMenu`), read once per account and project from a short `claude -p` asked to `initialize` (`SlashCommandCatalog`), ranked by `SlashCommandSearch`; Tab or Enter completes, Enter sends a command already typed in full, Esc closes it before it stops a turn; `ClaudeBinaryLocator.commandLine` is the one place a `claude` command line is built |
+| 1.4.6 | **Artifact tools in the panel, a list that opens at once**: every `claude` the plugin starts gets `CLAUDE_CODE_ENTRYPOINT=claude-vscode`, which loads the Artifact tools and the `claude-artifacts` server (`PANEL_NOTE` and the missing-tool note no longer send people to a terminal for them); `ClaudeSessionScanner.shared` saves its summaries between IDE starts, reads a grown transcript on from `readBytes` and reads files in parallel (first list 6.7 s to 2.6 s, later starts 16 ms); a refresh with the same list only repaints and one with changes keeps the scroll position; the session cache server is pinned to `mcp<2`, since mcp 2 renamed `FastMCP` and the server crashed on start |
 
 ---
 

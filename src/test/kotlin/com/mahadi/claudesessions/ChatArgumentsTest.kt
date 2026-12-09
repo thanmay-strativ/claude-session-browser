@@ -40,8 +40,15 @@ class ChatArgumentsTest {
 
         assertEquals(PANEL_NOTE, note)
         assertTrue(note.contains("Open in Terminal"))
-        assertTrue(note.contains("Artifact"))
+        assertFalse("the panel has the Artifact tools now, so the note must not send people away for them", note.contains("Artifact"))
         assertFalse("the note must not contain an em dash", note.contains(Char(0x2014)))
+    }
+
+    @Test
+    fun `claude is started as an IDE panel so it loads the Artifact tools`() {
+        val commandLine = ClaudeBinaryLocator.commandLine(listOf("-p"), System.getProperty("user.home"))
+
+        assertEquals("claude-vscode", commandLine.environment["CLAUDE_CODE_ENTRYPOINT"])
     }
 
     @Test
