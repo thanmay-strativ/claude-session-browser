@@ -19,6 +19,7 @@ import com.intellij.ui.DocumentAdapter
 import com.intellij.ui.SearchTextField
 import com.intellij.ui.components.JBPanel
 import com.intellij.ui.components.JBScrollPane
+import com.intellij.ui.hover.TreeHoverListener
 import com.intellij.ui.treeStructure.Tree
 import com.intellij.util.ui.JBFont
 import com.intellij.util.ui.JBUI
@@ -287,6 +288,10 @@ class SessionBrowserPanel(
         tree.cellRenderer = cellRenderer
         tree.rowHeight = 0
         tree.border = JBUI.Borders.empty(4, 4, 4, 0)
+        // The tree paints the hover and selection backgrounds itself, in one shape from its own
+        // left edge. The rows used to paint their own hover from their indented edge, so the
+        // hovered row's pill started further right than the selected row's.
+        TreeHoverListener.DEFAULT.addTo(tree)
 
         // Rows size themselves from the viewport width, and the tree caches those sizes. Without
         // this the resume arrow keeps the position it had at the width the rows were first laid
@@ -1017,11 +1022,6 @@ internal class SessionRowRenderer : JComponent(), TreeCellRenderer {
     override fun paintComponent(graphics: Graphics) {
         val canvas = Ui.antialiased(graphics.create())
         try {
-            if (isSelected || isHovered) {
-                val inset = JBUI.scale(2)
-                canvas.color = if (isSelected) UIUtil.getTreeSelectionBackground(hasTreeFocus) else Ui.HOVER_WASH
-                canvas.fillRoundRect(0, inset, width, height - inset * 2, JBUI.scale(8), JBUI.scale(8))
-            }
             group?.let { paintGroup(canvas, it) }
             session?.let { paintSession(canvas, it) }
         } finally {

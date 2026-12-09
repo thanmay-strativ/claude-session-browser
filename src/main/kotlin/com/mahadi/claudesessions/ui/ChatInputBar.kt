@@ -20,6 +20,7 @@ import com.intellij.ui.components.JBTextArea
 import com.intellij.util.ui.AsyncProcessIcon
 import com.intellij.util.ui.JBFont
 import com.intellij.util.ui.JBUI
+import com.intellij.util.ui.UIUtil
 import com.mahadi.claudesessions.ChatAttachment
 import com.mahadi.claudesessions.ChatAttachments
 import com.mahadi.claudesessions.ChatOptions
@@ -68,6 +69,10 @@ private const val GROW_MILLIS = 120
 private const val PRESS_MILLIS = 100
 private const val BUTTON_DIAMETER = 28
 private const val STATUS_REFRESH_MILLIS = 60_000
+private const val WORKING_FRAME_MILLIS = 16
+private const val WORKING_SWEEP_MILLIS = 1_400.0
+private const val WORKING_SEGMENT_SHARE = 0.28
+private const val WORKING_LINE_HEIGHT = 2
 private const val WARN_PERCENT = 50
 private const val DANGER_PERCENT = 80
 private const val ASK_PLACEHOLDER = "Ask Claude to continue…"
@@ -182,6 +187,10 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
     }
     private val statusClock = Timer(STATUS_REFRESH_MILLIS) { refreshStatus() }
 
+    /** Repaints only the top edge, where the working line slides, so it costs almost nothing. */
+    private val workingLineTimer = Timer(WORKING_FRAME_MILLIS) { repaint(0, 0, width, JBUI.scale(WORKING_LINE_HEIGHT)) }
+    private var workingSinceNanos = 0L
+
     private var growTween: Timer? = null
     private var shownHeight = 0
 
@@ -257,6 +266,7 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
     override fun removeNotify() {
         slashMenu.close()
         statusClock.stop()
+        workingLineTimer.stop()
         super.removeNotify()
     }
 
@@ -287,8 +297,48 @@ internal class ChatInputBar(private val listener: Listener) : JBPanel<ChatInputB
         spinner.isVisible = isRunning
         if (isRunning) spinner.resume() else spinner.suspend()
         statusLabel.text = statusText.orEmpty()
+        statusLabel.foreground = if (isRunning) UIUtil.getLabelForeground() else Ui.inkMuted
+        showWorkingLine(isRunning)
         updateSendLook()
         showPlaceholder()
+    }
+
+    private fun showWorkingLine(isRunning: Boolean) {
+        if (isRunning == workingLineTimer.isRunning) return
+        if (isRunning && Motion.enabled) {
+            workingSinceNanos = System.nanoTime()
+            workingLineTimer.start()
+        } else {
+            workingLineTimer.stop()
+        }
+        repaint(0, 0, width, JBUI.scale(WORKING_LINE_HEIGHT))
+    }
+
+    /**
+     * While Claude works, a short accent line slides along the top edge of the box, over the
+     * hairline that is there anyway. The small spinner by the clock was easy to miss; this sits
+     * where the eye already is. It moves at a constant speed, like any progress bar, and is
+     * painted after the border so the hairline does not cover it.
+     */
+    override fun paintChildren(graphics: Graphics) {
+        super.paintChildren(graphics)
+        if (!workingLineTimer.isRunning || width <= 0) return
+        val canvas = graphics.create() as java.awt.Graphics2D
+        try {
+            val elapsedMillis = (System.nanoTime() - workingSinceNanos) / 1_000_000.0
+            val phase = (elapsedMillis % WORKING_SWEEP_MILLIS) / WORKING_SWEEP_MILLIS
+            val segment = (width * WORKING_SEGMENT_SHARE).toFloat()
+            val left = (-segment + (width + segment) * phase).toFloat()
+            val clear = ColorUtil.withAlpha(Ui.ACCENT, 0.0)
+            canvas.paint = java.awt.LinearGradientPaint(
+                left, 0f, left + segment, 0f,
+                floatArrayOf(0f, 0.5f, 1f),
+                arrayOf(clear, Ui.ACCENT, clear),
+            )
+            canvas.fillRect(left.toInt(), 0, segment.toInt() + 1, JBUI.scale(WORKING_LINE_HEIGHT))
+        } finally {
+            canvas.dispose()
+        }
     }
 
     /** Claude Code's guess at the next message, shown as grey text in the empty box. Tab or the Right arrow takes it. */

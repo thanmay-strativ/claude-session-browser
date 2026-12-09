@@ -165,6 +165,37 @@ class ClaudeTranscriptReaderTest {
         assertEquals("(no output)", silent.text)
     }
 
+    private fun queuedLine(prompt: com.google.gson.JsonElement, originKind: String? = null): String =
+        JsonObject().apply {
+            addProperty("type", "attachment")
+            addProperty("timestamp", "2026-03-04T09:00:07Z")
+            add("attachment", JsonObject().apply {
+                addProperty("type", "queued_command")
+                add("prompt", prompt)
+                addProperty("commandMode", "prompt")
+                originKind?.let { kind -> add("origin", JsonObject().apply { addProperty("kind", kind) }) }
+            })
+        }.toString()
+
+    @Test
+    fun `a message sent while Claude was working is shown as what the person said`() {
+        val withPicture = JsonArray().apply {
+            add(imageBlock())
+            add(textBlock("those upper sections take so much space"))
+        }
+        val entry = reader.parseLine(queuedLine(withPicture))!!.entries.single()
+
+        assertEquals(EntryKind.USER, entry.kind)
+        assertEquals("those upper sections take so much space", entry.text)
+        assertEquals(1, entry.images.size)
+        assertEquals("push and release", reader.parseLine(queuedLine(text("push and release"), originKind = "human"))!!.entries.single().text)
+    }
+
+    @Test
+    fun `a background task's message is not something the person said`() {
+        assertNull(reader.parseLine(queuedLine(text("<task-notification>done</task-notification>"), originKind = "task-notification")))
+    }
+
     @Test
     fun `other system lines are not part of the conversation`() {
         assertNull(reader.parseLine(systemLine("stop_hook_summary", "hooks ran")))

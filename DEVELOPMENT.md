@@ -55,9 +55,9 @@ src/main/kotlin/com/mahadi/claudesessions/
   ui/StatsView.kt                 664  stats dialog + all chart components
   ui/SessionSettingsDialog.kt     349  environment (account) editor
   ui/DesignSystem.kt              857  validated palette, Card, Chip, ActionChip, OverflowRowLayout, StatTile, bar primitives
-  ui/TranscriptView.kt            999  the conversation tab: header, search, follows the file, drives the chat process
-  ui/TranscriptRows.kt            868  every row: message cards (with image thumbnails), one-line tool rows, diffs, permission card
-  ui/ChatInputBar.kt              901  reply box, send/stop and paperclip buttons, the Cmd+V action, the suggested next prompt, the / menu, model/effort/mode pickers, the status line under it, jump-to-latest pill
+  ui/TranscriptView.kt            989  the conversation tab: header, search, follows the file, drives the chat process
+  ui/TranscriptRows.kt            870  every row: message cards (with image thumbnails), one-line tool rows, diffs, permission card
+  ui/ChatInputBar.kt              951  reply box, send/stop and paperclip buttons, the Cmd+V action, the suggested next prompt, the / menu, model/effort/mode pickers, the status line under it, jump-to-latest pill
   ui/ChatAttachmentUi.kt          279  what a clipboard/drop holds (`ClipboardAttachments`), paste/drop handler, wrapping tray layout, attachment chip
   ui/ContextPickerUi.kt           454  the Context popup the paperclip opens: search box, Files/Folders lists, Global, Add All Open Files
   ui/SlashMenuUi.kt               332  the / menu: list panel (rows, keys), its popup above the box
@@ -78,7 +78,7 @@ src/main/kotlin/com/mahadi/claudesessions/
   ClaudeChatProcess.kt            331  the headless claude process behind the reply box, and the note it gives Claude about having no terminal
   TranscriptTail.kt                78  follows a growing transcript, parsing only whole new lines
   NewSession.kt                    40  a session id and transcript path before the file exists
-  ClaudeTranscriptReader.kt       381  one transcript line -> TranscriptEntry list (+ model, mode, context size)
+  ClaudeTranscriptReader.kt       403  one transcript line -> TranscriptEntry list (+ model, mode, context size)
   CacheStatsService.kt            108  reads the Python CLI's JSON stats
   McpRegistrationService.kt       105  claude mcp add/remove, per-account config file
   SessionTags.kt                   80  derived (automatic) tags
@@ -117,7 +117,10 @@ Total: ~10,300 lines Kotlin (plus ~700 of tests under `src/test`), ~1,700 lines 
 - **Spacing does the separating**: session rows are 52px with the two lines centred, project
   rows 36px with the name in bold and its session count in muted text. There is no count pill,
   no rule after a project name and no divider under a row (they turned 20 closed projects into
-  a ruled sheet). Hover and selection are a pill of radius 8, inset 2px from the next row.
+  a ruled sheet). The **tree paints hover and selection**, not the row: `configureTree` calls
+  `TreeHoverListener.DEFAULT.addTo(tree)`, so the IDE's tree look draws both in one shape from
+  one left edge. When the row painted its own hover it started at the row's indent, 12px right
+  of the tree's selection, so the two never lined up.
 - The **branch is never dropped**: it is drawn before tags and shortens
   (`feature/PROJ-1234-new-thing` → `PROJ-1234-new-thing` → ellipsis) rather than
   disappearing. Tags fall off the end instead. Detached `HEAD` is shown, not hidden.
@@ -149,8 +152,11 @@ The tab is a live conversation. `TranscriptTail` follows the transcript file as 
 offset plus a carry for a half-written last line, polled every 450ms while the tab is showing),
 so a session running in a terminal appears here as it happens.
 
-- Header: title, metadata chips (project, date, message count, model, branch, up to 4 tags,
-  dropped from the right when the tab is narrow), **Open in Terminal**.
+- Header: **two short rows** (about 80px). The title (shortened with "…" when narrow), then
+  **Files touched** and **Open in Terminal** on the right; under them the metadata chips
+  (project, date, message count, model, branch, up to 4 tags, dropped from the right when the
+  tab is narrow) and the 260px search box. It was four rows and about 150px, with the right half
+  of the header empty.
 - **Files touched** is a searchable dropdown (`Files touched (12)`): file name in front,
   directory greyed behind it. Enter/click copies the **full path**; ⌘-click several to copy
   them newline-separated; type to filter.
@@ -217,6 +223,20 @@ so a session running in a terminal appears here as it happens.
   sets `stopRequested`: the `result` that follows it (`error_during_execution`) is not shown as an
   error, and early copies of sent messages that were never saved are dropped. A saved message
   removes every early copy with the same text, not just one.
+- **A message sent while Claude works is saved differently.** Claude Code writes it as an
+  `attachment` line of type `queued_command` (`commandMode: "prompt"`), not as a `user` line, when
+  it is slipped into the running turn. `ClaudeTranscriptReader.queuedPromptOf` reads it as your
+  message; one from a background task (`origin.kind` other than `human`) is left out. Before that,
+  the early copy of the message sat at the bottom, under everything Claude did next, until the turn
+  ended, and the message was missing from the conversation when the tab was opened again.
+- **Working line.** While a turn runs, `ChatInputBar` slides a short accent line (28% of the width,
+  2px, one pass every 1.4s at a constant speed) along the top edge of the reply box, painted in
+  `paintChildren` so the hairline border does not cover it; only that strip is repainted each
+  frame. The small spinner by the clock was easy to miss.
+- **Pictures stay inside the conversation.** `ImageThumb` and the attachment chip round their corners
+  with `Graphics2D.clip(shape)`, which narrows the clip Swing hands over. Setting it with
+  `clip = shape` replaced that clip, so a picture half scrolled out of view was also drawn outside the
+  scroll pane, over the reply box.
 - **Text colour in code panes.** `CodeText` is a styled document, which paints any run without a colour
   of its own in black whatever the pane's foreground says (invisible in the dark theme, where tool
   output and commands were black on dark grey). The pane's colour is set on the document's default
@@ -466,7 +486,7 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21     # JVM 21 is required
 ### Install into the running IDE
 
 ```bash
-# use the folder named after the PyCharm you run (PyCharm2026.3 as of 1.4.7)
+# use the folder named after the PyCharm you run (PyCharm2026.3 as of 1.4.8)
 PLUGINS="$HOME/Library/Application Support/JetBrains/PyCharm2026.3/plugins"
 rm -rf "$PLUGINS/claude-session-browser"
 unzip -q -o build/distributions/claude-session-browser-<version>.zip -d "$PLUGINS"
@@ -568,7 +588,7 @@ Verifier directly instead. Download `verifier-cli-<version>-all.jar` from Maven 
 **one line**:
 
 ```bash
-java -jar verifier-cli-1.411-all.jar check-plugin build/distributions/claude-session-browser-1.4.7.zip \
+java -jar verifier-cli-1.411-all.jar check-plugin build/distributions/claude-session-browser-1.4.8.zip \
   /Applications/PyCharm.app/Contents -verification-reports-dir /tmp/verifier-reports
 ```
 
@@ -651,6 +671,7 @@ itself. `since-build`/`until-build` in the descriptor should track `build.gradle
 | 1.4.5 | **The `/` menu**: typing `/` in the reply box lists Claude Code's commands (`SlashMenuPanel`, `SlashMenu`), read once per account and project from a short `claude -p` asked to `initialize` (`SlashCommandCatalog`), ranked by `SlashCommandSearch`; Tab or Enter completes, Enter sends a command already typed in full, Esc closes it before it stops a turn; `ClaudeBinaryLocator.commandLine` is the one place a `claude` command line is built |
 | 1.4.6 | **Artifact tools in the panel, a list that opens at once**: every `claude` the plugin starts gets `CLAUDE_CODE_ENTRYPOINT=claude-vscode`, which loads the Artifact tools and the `claude-artifacts` server (`PANEL_NOTE` and the missing-tool note no longer send people to a terminal for them); `ClaudeSessionScanner.shared` saves its summaries between IDE starts, reads a grown transcript on from `readBytes` and reads files in parallel (first list 6.7 s to 2.6 s, later starts 16 ms); a refresh with the same list only repaints and one with changes keeps the scroll position; the session cache server is pinned to `mcp<2`, since mcp 2 renamed `FastMCP` and the server crashed on start |
 | 1.4.7 | **Bare web addresses are links**: `Markdown.BARE_URL` lifts an address written out in a reply (not a `[text](address)` target, not in a code span) out like a code span, so the `_` and `*` in it are not read as italics, and puts it back as `<a href>`; a full stop or comma after it stays outside; `MarkdownTest`; **a calmer list and conversation**: project rows drop the count pill and the rule after the name, session rows grow to 52px with no divider, the play button is a muted triangle until pointed at, and hover or selection is an inset pill; Claude's replies lose their card (`Card(outlined = false)`), the speaker pill becomes a dot and "Claude" / "You", Copy shows under the pointer only, reply text is one size larger and rows sit 14px apart; `SessionListSnapshotTest` |
+| 1.4.8 | **Hover and selection line up**: the list rows stop painting their own hover and selection pill; `TreeHoverListener.DEFAULT.addTo(tree)` lets the IDE's tree look paint both from the tree's left edge; `SessionListSnapshotTest` renders with `DefaultTreeUI` and a real hovered row; **a two-row conversation header** (title and buttons, then facts and a 260px search box), about 80px instead of 150px; **a message sent while Claude works shows in place**: `queued_command` attachment lines are read as your message, so its early copy no longer sits stuck at the bottom; **a working line** slides along the top of the reply box while a turn runs; **pictures no longer draw over the reply box** while scrolling (`clip(shape)` instead of `clip = shape`) |
 
 ---
 

@@ -237,7 +237,9 @@ internal class ImageThumb(private val image: EntryImage) : JComponent() {
                 canvas.drawString("Image", (width - metrics.stringWidth("Image")) / 2, (height - metrics.height) / 2 + metrics.ascent)
             } else {
                 val clip = canvas.clip
-                canvas.clip = java.awt.geom.RoundRectangle2D.Float(0f, 0f, width.toFloat(), height.toFloat(), radius.toFloat(), radius.toFloat())
+                // clip(), not clip =: setting the clip throws away the scroll pane's, and the picture
+                // was then drawn outside the conversation, over the reply box, while scrolling.
+                canvas.clip(java.awt.geom.RoundRectangle2D.Float(0f, 0f, width.toFloat(), height.toFloat(), radius.toFloat(), radius.toFloat()))
                 canvas.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BICUBIC)
                 canvas.drawImage(preview, 0, 0, width, height, null)
                 canvas.clip = clip

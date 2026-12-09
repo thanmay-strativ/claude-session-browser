@@ -47,6 +47,32 @@ class ChatInputBarStopTest : BasePlatformTestCase() {
 
     private fun areaOf(bar: ChatInputBar): JBTextArea = bar.inputComponent as JBTextArea
 
+    private fun accentPixelsOnTopEdge(bar: ChatInputBar): Int {
+        val picture = java.awt.image.BufferedImage(bar.width, bar.height, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+        val graphics = picture.createGraphics()
+        bar.paint(graphics)
+        graphics.dispose()
+        val accent = Ui.ACCENT
+        return (0 until bar.width).count { column ->
+            val pixel = java.awt.Color(picture.getRGB(column, 0), true)
+            pixel.alpha > 0 && pixel.blue > pixel.red + 40 && pixel.blue > pixel.green + 20 && kotlin.math.abs(pixel.blue - accent.blue) < 60
+        }
+    }
+
+    fun testALineSlidesAlongTheTopWhileClaudeWorksAndIsGoneAfter() {
+        Motion.enabled = true
+        val bar = newBar()
+        bar.setSize(600, 140)
+        bar.doLayout()
+
+        bar.setRunning(true, "Thinking  ·  0:01")
+        Thread.sleep(700)
+        assertTrue("the working line is on the top edge", accentPixelsOnTopEdge(bar) > 20)
+
+        bar.setRunning(false, null)
+        assertEquals("no working line once Claude is done", 0, accentPixelsOnTopEdge(bar))
+    }
+
     private fun press(bar: ChatInputBar, keyCode: Int, modifiers: Int = 0): Boolean {
         val area = areaOf(bar)
         val event = KeyEvent(area, KeyEvent.KEY_PRESSED, System.currentTimeMillis(), modifiers, keyCode, KeyEvent.CHAR_UNDEFINED)

@@ -252,7 +252,7 @@ internal class AttachmentChip(
             return
         }
         val clip = canvas.clip
-        canvas.clip = RoundRectangle2D.Float(left.toFloat(), top.toFloat(), thumbnail.toFloat(), thumbnail.toFloat(), JBUI.scale(5).toFloat(), JBUI.scale(5).toFloat())
+        canvas.clip(RoundRectangle2D.Float(left.toFloat(), top.toFloat(), thumbnail.toFloat(), thumbnail.toFloat(), JBUI.scale(5).toFloat(), JBUI.scale(5).toFloat()))
         val preview = picture.preview
         val ratio = max(thumbnail.toDouble() / preview.width, thumbnail.toDouble() / preview.height)
         val drawnWidth = (preview.width * ratio).toInt()

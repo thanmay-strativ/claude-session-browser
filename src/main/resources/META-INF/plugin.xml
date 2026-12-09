@@ -49,6 +49,18 @@
     ]]></description>
 
     <change-notes><![CDATA[
+        <h4>1.4.8</h4>
+        <ul>
+            <li>In the session list, the grey hover and the selected row now start at the same
+                left edge</li>
+            <li>A smaller conversation header: two short rows instead of four, so more of the
+                conversation fits</li>
+            <li>A message you send while Claude is still working now shows in its place, instead
+                of staying stuck at the bottom until the turn ends</li>
+            <li>A line slides along the top of the reply box while Claude works, so you can tell at
+                a glance</li>
+            <li>A picture in the conversation no longer draws over the reply box while you scroll</li>
+        </ul>
         <h4>1.4.7</h4>
         <ul>
             <li>A web address Claude writes out in a reply, such as the link to an artifact it just

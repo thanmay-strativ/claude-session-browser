@@ -108,6 +108,7 @@ class ClaudeTranscriptReader {
         return when (val type = json.stringOrNull("type")) {
             "user", "assistant" -> parseMessageLine(type, json)
             "system" -> commandOutputOf(json)?.let { ParsedLine(listOf(it), TranscriptMeta()) }
+            "attachment" -> queuedPromptOf(json)
             "permission-mode" -> json.stringOrNull("permissionMode")
                 ?.let { ParsedLine(emptyList(), TranscriptMeta(permissionMode = it)) }
 
@@ -123,6 +124,27 @@ class ClaudeTranscriptReader {
         val entries = ArrayList<TranscriptEntry>()
         appendMessage(type, message, json, entries)
         return ParsedLine(entries, metaOf(type, message, json))
+    }
+
+    /**
+     * A message the person sent while Claude was still working. Claude Code saves it as an
+     * `attachment` of type `queued_command`, not as a user message, so it was never shown and the
+     * panel's early copy of it stayed at the bottom until the turn ended. Messages from agents and
+     * background tasks travel the same way and are left out.
+     */
+    private fun queuedPromptOf(line: JsonObject): ParsedLine? {
+        if (line.booleanOrNull("isSidechain") == true) return null
+        val attachment = line.objectOrNull("attachment") ?: return null
+        if (attachment.stringOrNull("type") != "queued_command") return null
+        if (attachment.stringOrNull("commandMode") != "prompt") return null
+        if (attachment.booleanOrNull("isMeta") == true) return null
+        val originKind = attachment.objectOrNull("origin")?.stringOrNull("kind")
+        if (originKind != null && originKind != "human") return null
+        val prompt = attachment.get("prompt") ?: return null
+
+        val entries = ArrayList<TranscriptEntry>()
+        appendMessage("user", JsonObject().apply { add("content", prompt) }, line, entries)
+        return ParsedLine(entries, TranscriptMeta())
     }
 
     private fun metaOf(type: String, message: JsonObject, json: JsonObject): TranscriptMeta {

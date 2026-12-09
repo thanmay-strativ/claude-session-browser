@@ -2,6 +2,8 @@ package com.mahadi.claudesessions.ui
 
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.intellij.ui.components.JBScrollPane
+import com.intellij.ui.hover.TreeHoverListener
+import com.intellij.ui.tree.ui.DefaultTreeUI
 import com.intellij.ui.treeStructure.Tree
 import com.intellij.util.ui.JBUI
 import com.mahadi.claudesessions.model.ClaudeSession
@@ -54,13 +56,21 @@ class SessionListSnapshotTest : BasePlatformTestCase() {
             cellRenderer = renderer
             rowHeight = 0
             border = JBUI.Borders.empty(4, 4, 4, 0)
+            // The IDE's own tree look, which paints hover and selection; the test look paints neither.
+            setUI(DefaultTreeUI())
         }
+        TreeHoverListener.DEFAULT.addTo(tree)
         tree.expandPath(TreePath(arrayOf<Any>(root, openNode)))
         tree.setSelectionRow(2)
         val scroll = JBScrollPane(tree)
 
         SnapshotSupport.render(scroll, 420, 560, "session-list")
-        renderer.hoveredRow = 1
+        val hoveredRow = 1
+        val rowBounds = tree.getRowBounds(hoveredRow)
+        // The IDE's event queue feeds this listener; a test has no queue, so it calls it directly.
+        TreeHoverListener.DEFAULT.mouseMoved(tree, rowBounds.centerX.toInt(), rowBounds.centerY.toInt())
+        assertEquals(hoveredRow, TreeHoverListener.getHoveredRow(tree))
+        renderer.hoveredRow = hoveredRow
         SnapshotSupport.render(scroll, 420, 560, "session-list-hover")
     }
 }

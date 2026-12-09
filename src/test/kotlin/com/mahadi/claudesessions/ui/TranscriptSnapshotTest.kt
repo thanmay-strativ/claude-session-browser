@@ -35,6 +35,27 @@ class TranscriptSnapshotTest : BasePlatformTestCase() {
         }
     }
 
+    fun testAPictureHalfScrolledOutOfViewIsNotDrawnOutsideIt() {
+        val picture = java.awt.image.BufferedImage(160, 100, java.awt.image.BufferedImage.TYPE_INT_RGB).apply {
+            createGraphics().apply {
+                color = java.awt.Color.RED
+                fillRect(0, 0, 160, 100)
+                dispose()
+            }
+        }
+        val thumb = ImageThumb(com.mahadi.claudesessions.EntryImage("image/png", picture))
+        thumb.size = thumb.preferredSize
+        val canvas = java.awt.image.BufferedImage(thumb.width, thumb.height, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+        val graphics = canvas.createGraphics()
+        // The scroll pane hands over only the visible top half, as when the rest is under the reply box.
+        graphics.clipRect(0, 0, thumb.width, thumb.height / 2)
+        thumb.paint(graphics)
+        graphics.dispose()
+
+        assertTrue("the visible half is drawn", canvas.getRGB(thumb.width / 2, thumb.height / 4) != 0)
+        assertEquals("nothing is drawn past the edge the scroll pane gave it", 0, canvas.getRGB(thumb.width / 2, thumb.height * 3 / 4))
+    }
+
     fun testASessionIsGroupedIntoTurns() {
         val turns = 5
         val view = openView(turns)

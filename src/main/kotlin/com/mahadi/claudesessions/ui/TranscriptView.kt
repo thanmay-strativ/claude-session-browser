@@ -55,7 +55,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
-import javax.swing.BoxLayout
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JList
@@ -68,6 +67,7 @@ import javax.swing.event.DocumentEvent
 private val LOG = logger<TranscriptView>()
 
 private const val HEADER_TAG_LIMIT = 4
+private const val SEARCH_WIDTH = 260
 private const val RENDER_BATCH = 40
 private const val POLL_MILLIS = 450L
 private const val LIVE_RENDER_MILLIS = 90
@@ -186,11 +186,6 @@ class TranscriptView(
         addActionListener { showFilesTouchedPopup() }
     }
 
-    private val filesTouchedRow = JBPanel<JBPanel<*>>(FlowLayout(FlowLayout.LEFT, 0, JBUI.scale(4))).apply {
-        isOpaque = false
-        add(filesTouchedButton)
-    }
-
     /** Set once the file on disk has been read and shown; tests wait on it. */
     internal val isLoaded: Boolean get() = loaded
 
@@ -201,8 +196,7 @@ class TranscriptView(
             JBPanel<JBPanel<*>>(BorderLayout()).apply {
                 background = UIUtil.getPanelBackground()
                 border = JBUI.Borders.customLine(Ui.CARD_BORDER, 0, 0, 1, 0)
-                add(buildHeader(), BorderLayout.NORTH)
-                add(buildSearchStrip(), BorderLayout.SOUTH)
+                add(buildHeader(), BorderLayout.CENTER)
             },
             BorderLayout.NORTH,
         )
@@ -294,31 +288,34 @@ class TranscriptView(
         scrollToBottom()
     }
 
+    /**
+     * Two short rows: the title with its buttons, then the facts with the search box. It used to
+     * be four rows (title, chips, Files touched, search) that took about 150px from the
+     * conversation while the right half of the header stood empty.
+     */
     private fun buildHeader(): JComponent {
-        val titles = JBPanel<JBPanel<*>>().apply {
-            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+        val title = JBLabel(session.title).apply { font = JBFont.label().asBold().biggerOn(1f) }
+        val buttons = JBPanel<JBPanel<*>>(FlowLayout(FlowLayout.RIGHT, JBUI.scale(6), 0)).apply {
             isOpaque = false
-            add(
-                JBLabel(session.title).apply {
-                    font = JBFont.label().asBold().biggerOn(3f)
-                    alignmentX = LEFT_ALIGNMENT
-                }
-            )
-            add(metaChips())
-            add(filesTouchedRow.apply { alignmentX = LEFT_ALIGNMENT })
+            add(filesTouchedButton)
+            add(openInTerminalButton())
         }
-
-        return JBPanel<JBPanel<*>>(BorderLayout(JBUI.scale(12), 0)).apply {
+        val titleRow = JBPanel<JBPanel<*>>(BorderLayout(JBUI.scale(12), 0)).apply {
             isOpaque = false
-            border = JBUI.Borders.empty(14, 18, 8, 18)
-            add(titles, BorderLayout.CENTER)
-            add(
-                JBPanel<JBPanel<*>>(FlowLayout(FlowLayout.RIGHT, 0, 0)).apply {
-                    isOpaque = false
-                    add(openInTerminalButton())
-                },
-                BorderLayout.EAST,
-            )
+            add(title, BorderLayout.CENTER)
+            add(buttons, BorderLayout.EAST)
+        }
+        val factsRow = JBPanel<JBPanel<*>>(BorderLayout(JBUI.scale(12), 0)).apply {
+            isOpaque = false
+            border = JBUI.Borders.emptyTop(6)
+            add(metaChips(), BorderLayout.CENTER)
+            add(buildSearchStrip(), BorderLayout.EAST)
+        }
+        return JBPanel<JBPanel<*>>(BorderLayout()).apply {
+            isOpaque = false
+            border = JBUI.Borders.empty(8, 18, 8, 18)
+            add(titleRow, BorderLayout.NORTH)
+            add(factsRow, BorderLayout.SOUTH)
         }
     }
 
@@ -330,23 +327,18 @@ class TranscriptView(
     private fun buildSearchStrip(): JComponent {
         searchField.textEditor.emptyText.text = "Search this conversation…"
         searchField.toolTipText = "Matches message text, tool commands and tool output"
+        searchField.preferredSize = Dimension(JBUI.scale(SEARCH_WIDTH), searchField.preferredSize.height)
         searchField.addDocumentListener(object : DocumentAdapter() {
             override fun textChanged(event: DocumentEvent) = applySearch()
         })
         searchField.textEditor.addActionListener { step(1) }
 
-        val controls = JBPanel<JBPanel<*>>(FlowLayout(FlowLayout.RIGHT, JBUI.scale(5), 0)).apply {
+        return JBPanel<JBPanel<*>>(FlowLayout(FlowLayout.RIGHT, JBUI.scale(5), 0)).apply {
             isOpaque = false
             add(matchLabel)
+            add(searchField)
             add(previousChip)
             add(nextChip)
-        }
-
-        return JBPanel<JBPanel<*>>(BorderLayout(JBUI.scale(8), 0)).apply {
-            isOpaque = false
-            border = JBUI.Borders.empty(0, 18, 10, 18)
-            add(searchField, BorderLayout.CENTER)
-            add(controls, BorderLayout.EAST)
         }
     }
 
@@ -354,8 +346,6 @@ class TranscriptView(
     private fun metaChips(): JComponent =
         JBPanel<JBPanel<*>>(OverflowRowLayout(JBUI.scale(4))).apply {
             isOpaque = false
-            alignmentX = LEFT_ALIGNMENT
-            border = JBUI.Borders.empty(4, 0)
             add(Chip(session.projectName, Ui.ACCENT))
             add(Chip(SimpleDateFormat("MMM d, yyyy · HH:mm").format(Date(session.lastModifiedMillis))))
             add(Chip("${session.messageCount} messages"))
