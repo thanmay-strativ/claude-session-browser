@@ -52,6 +52,24 @@ class ChatArgumentsTest {
     }
 
     @Test
+    fun `claude in chrome is asked for only when the person has it on`() {
+        assertFalse(chatArguments("abc", resume = true, options = ChatOptions()).contains("--chrome"))
+        assertTrue(chatArguments("abc", resume = true, options = ChatOptions(), chrome = true).contains("--chrome"))
+    }
+
+    @Test
+    fun `the chrome setting is read from the account file and anything unclear means off`() {
+        val folder = java.nio.file.Files.createTempDirectory("chrome-setting").toFile()
+        fun config(content: String?): java.io.File = java.io.File(folder, "${System.nanoTime()}.json").also { file -> content?.let(file::writeText) }
+
+        assertTrue(chromeDefaultEnabled(config("""{"claudeInChromeDefaultEnabled": true, "mcpServers": {}}""")))
+        assertFalse(chromeDefaultEnabled(config("""{"claudeInChromeDefaultEnabled": false}""")))
+        assertFalse("no setting", chromeDefaultEnabled(config("""{"mcpServers": {}}""")))
+        assertFalse("no file", chromeDefaultEnabled(config(null)))
+        assertFalse("not json", chromeDefaultEnabled(config("not json at all")))
+    }
+
+    @Test
     fun `a project folder is named after its path with every non alphanumeric character as a dash`() {
         assertEquals(
             "-Users-example-Documents-my-app",

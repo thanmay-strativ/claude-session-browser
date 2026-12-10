@@ -75,7 +75,7 @@ src/main/kotlin/com/mahadi/claudesessions/
   UsageStatsService.kt            189  per-account usage from transcripts (14-day window)
   SessionResumer.kt               182  opens claude --resume in a terminal tab
   ClaudeSessionScanner.kt         290  transcript -> ClaudeSession list, saved between IDE starts, grown files read on
-  ClaudeChatProcess.kt            331  the headless claude process behind the reply box, and the note it gives Claude about having no terminal
+  ClaudeChatProcess.kt            354  the headless claude process behind the reply box, and the note it gives Claude about having no terminal
   TranscriptTail.kt                78  follows a growing transcript, parsing only whole new lines
   NewSession.kt                    40  a session id and transcript path before the file exists
   ClaudeTranscriptReader.kt       403  one transcript line -> TranscriptEntry list (+ model, mode, context size)
@@ -202,6 +202,17 @@ so a session running in a terminal appears here as it happens.
   function in some setups), `--no-session-persistence` (or each probe leaves a session in the list), and
   the login in the environment (a bare `env -i` loses it). The set of `claude.ai` connectors in `init`
   changed between runs of the same command, so do not read a conclusion from one run.
+- **Claude in Chrome needs `--chrome` under `-p`.** In a terminal, the Chrome tools (`mcp__claude-in-chrome__*`,
+  20 of them) load when the account's `.claude.json` has `"claudeInChromeDefaultEnabled": true`. Under
+  `claude -p` that setting is ignored: the `init` event had no Chrome tools and no `claude-in-chrome`
+  server, and a chat answered "the Claude in Chrome tools aren't loaded" for a task the terminal could do
+  (checked with Claude Code 2.1.340, `claude-vscode` entrypoint, with and without the flag, and with the
+  panel's own stream-json flags: 20 tools, server `connected`). `chatArguments` adds `--chrome` when
+  `chromeDefaultEnabled` reads that setting as true from `$CLAUDE_CONFIG_DIR/.claude.json` (or
+  `~/.claude.json`); a missing key, a missing file or unreadable JSON leaves Chrome off, so someone who
+  turned it off in the terminal is not switched on here. Only the chat process gets the flag, not `/usage`
+  or the `/` menu. A chat already running keeps the tools it started with; a new one gets them. Every
+  Chrome tool call still goes through the permission card.
   Under the box: model, effort and permission-mode pickers (remembered across sessions; "Session
   default" passes no flag). The model picker passes an explicit id such as `claude-sonnet-5-5`, so
   the label and what runs cannot disagree; the list is in `ModelNames.CHOICES` and needs a row when a
@@ -486,7 +497,7 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21     # JVM 21 is required
 ### Install into the running IDE
 
 ```bash
-# use the folder named after the PyCharm you run (PyCharm2026.3 as of 1.4.8)
+# use the folder named after the PyCharm you run (PyCharm2026.3 as of 1.4.9)
 PLUGINS="$HOME/Library/Application Support/JetBrains/PyCharm2026.3/plugins"
 rm -rf "$PLUGINS/claude-session-browser"
 unzip -q -o build/distributions/claude-session-browser-<version>.zip -d "$PLUGINS"
@@ -588,7 +599,7 @@ Verifier directly instead. Download `verifier-cli-<version>-all.jar` from Maven 
 **one line**:
 
 ```bash
-java -jar verifier-cli-1.411-all.jar check-plugin build/distributions/claude-session-browser-1.4.8.zip \
+java -jar verifier-cli-1.411-all.jar check-plugin build/distributions/claude-session-browser-1.4.9.zip \
   /Applications/PyCharm.app/Contents -verification-reports-dir /tmp/verifier-reports
 ```
 
@@ -672,6 +683,7 @@ itself. `since-build`/`until-build` in the descriptor should track `build.gradle
 | 1.4.6 | **Artifact tools in the panel, a list that opens at once**: every `claude` the plugin starts gets `CLAUDE_CODE_ENTRYPOINT=claude-vscode`, which loads the Artifact tools and the `claude-artifacts` server (`PANEL_NOTE` and the missing-tool note no longer send people to a terminal for them); `ClaudeSessionScanner.shared` saves its summaries between IDE starts, reads a grown transcript on from `readBytes` and reads files in parallel (first list 6.7 s to 2.6 s, later starts 16 ms); a refresh with the same list only repaints and one with changes keeps the scroll position; the session cache server is pinned to `mcp<2`, since mcp 2 renamed `FastMCP` and the server crashed on start |
 | 1.4.7 | **Bare web addresses are links**: `Markdown.BARE_URL` lifts an address written out in a reply (not a `[text](address)` target, not in a code span) out like a code span, so the `_` and `*` in it are not read as italics, and puts it back as `<a href>`; a full stop or comma after it stays outside; `MarkdownTest`; **a calmer list and conversation**: project rows drop the count pill and the rule after the name, session rows grow to 52px with no divider, the play button is a muted triangle until pointed at, and hover or selection is an inset pill; Claude's replies lose their card (`Card(outlined = false)`), the speaker pill becomes a dot and "Claude" / "You", Copy shows under the pointer only, reply text is one size larger and rows sit 14px apart; `SessionListSnapshotTest` |
 | 1.4.8 | **Hover and selection line up**: the list rows stop painting their own hover and selection pill; `TreeHoverListener.DEFAULT.addTo(tree)` lets the IDE's tree look paint both from the tree's left edge; `SessionListSnapshotTest` renders with `DefaultTreeUI` and a real hovered row; **a two-row conversation header** (title and buttons, then facts and a 260px search box), about 80px instead of 150px; **a message sent while Claude works shows in place**: `queued_command` attachment lines are read as your message, so its early copy no longer sits stuck at the bottom; **a working line** slides along the top of the reply box while a turn runs; **pictures no longer draw over the reply box** while scrolling (`clip(shape)` instead of `clip = shape`) |
+| 1.4.9 | **Claude in Chrome works in the panel**: `chatArguments` passes `--chrome` when the account's `.claude.json` has `claudeInChromeDefaultEnabled` on (`chromeDefaultEnabled`), because `claude -p` ignores that setting and loaded no Chrome tools, so a chat could not run a browser test the terminal could; `ChatArgumentsTest` |
 
 ---
 

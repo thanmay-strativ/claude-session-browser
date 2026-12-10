@@ -85,9 +85,12 @@ internal const val PANEL_NOTE =
  * `--permission-prompt-tool stdio` is what turns "may Claude run this?" into a message we can
  * answer. Without it a tool that needs approval is refused on the spot with "you haven't granted it
  * yet", and the person never gets asked. `--verbose` is required for the streaming output format.
+ *
+ * `--chrome` is passed when [chrome] says the person has Claude in Chrome on, see [chromeDefaultEnabled].
  */
-internal fun chatArguments(sessionId: String, resume: Boolean, options: ChatOptions): List<String> = buildList {
+internal fun chatArguments(sessionId: String, resume: Boolean, options: ChatOptions, chrome: Boolean = false): List<String> = buildList {
     add("-p")
+    if (chrome) add("--chrome")
     addAll(listOf("--input-format", "stream-json", "--output-format", "stream-json"))
     addAll(listOf("--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"))
     addAll(listOf("--prompt-suggestions", "true"))
@@ -97,6 +100,26 @@ internal fun chatArguments(sessionId: String, resume: Boolean, options: ChatOpti
     options.effort?.let { addAll(listOf("--effort", it)) }
     options.permissionMode?.let { addAll(listOf("--permission-mode", it)) }
 }
+
+/**
+ * Whether the account's `.claude.json` turns Claude in Chrome on by default. A terminal session
+ * honours that, but under `-p` Claude Code ignores it and loads no Chrome tools unless `--chrome`
+ * is passed, so a chat here answered "the Chrome tools aren't loaded" while the same session in a
+ * terminal could drive the browser. Off, or a file that cannot be read, leaves Chrome off.
+ */
+internal fun chromeDefaultEnabled(config: File): Boolean {
+    if (!config.isFile) return false
+    return try {
+        config.reader(StandardCharsets.UTF_8).use { JsonParser.parseReader(it) }
+            .asJsonObject.booleanOrNull("claudeInChromeDefaultEnabled") == true
+    } catch (exception: Exception) {
+        LOG.warn("Could not read the Claude in Chrome setting from ${config.absolutePath}", exception)
+        false
+    }
+}
+
+private fun accountConfigFile(): File =
+    SessionMetadataStore.claudeConfigDir()?.let { File(it, ".claude.json") } ?: File(System.getProperty("user.home"), ".claude.json")
 
 /**
  * The usage limits in one of Claude Code's `rate_limit_info` events: how much of the five-hour and
@@ -150,7 +173,7 @@ class ClaudeChatProcess(
         val resume = session.transcriptPath.toFile().isFile
         val workingDirectory = session.projectPath.takeIf { File(it).isDirectory } ?: System.getProperty("user.home")
 
-        process = ClaudeBinaryLocator.commandLine(chatArguments(session.sessionId, resume, options), workingDirectory).createProcess()
+        process = ClaudeBinaryLocator.commandLine(chatArguments(session.sessionId, resume, options, chrome = chromeDefaultEnabled(accountConfigFile())), workingDirectory).createProcess()
         LOG.info("Started Claude chat for session ${session.sessionId} (resume=$resume) in $workingDirectory")
         startThread("stdout", ::readEvents)
         startThread("stderr", ::drainErrors)
