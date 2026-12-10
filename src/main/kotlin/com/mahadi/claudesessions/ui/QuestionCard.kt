@@ -22,10 +22,14 @@ import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import javax.swing.JComponent
 import javax.swing.SwingUtilities
+import javax.swing.Timer
 import javax.swing.event.DocumentEvent
 
 /** Bold paints a few pixels wider than it measures; see [WrappedTextPane.measureSlack]. */
 private const val BOLD_MEASURE_SLACK = 8
+
+/** How long a question may wait for Claude Code before the card says why it cannot be answered yet. */
+private const val WAITING_HINT_MILLIS = 1500
 
 /**
  * Claude asking you to choose, shown in the conversation where it is waiting. Each question lists
@@ -33,19 +37,37 @@ private const val BOLD_MEASURE_SLACK = 8
  * every question ends with an "Other" row that opens a box to type your own answer. **Send answer**
  * wakes up once every question has one; **Skip** leaves them unanswered, and Claude carries on
  * knowing you did not answer.
+ *
+ * The card is shown as soon as Claude writes the question, which can be before Claude Code asks
+ * whether the question may be put to you: a hook on `AskUserQuestion` (a notch app that shows the
+ * question itself) holds that request. Until [bind] connects the card to the request, Send and Skip
+ * are quiet and, after a moment, a line says what is being waited for. Rows can be picked meanwhile.
  */
 internal class QuestionCard(
     private val questions: List<AskedQuestion>,
-    private val onAnswer: (Map<String, String>) -> Unit,
-    onSkip: () -> Unit,
+    onAnswer: ((Map<String, String>) -> Unit)? = null,
+    onSkip: (() -> Unit)? = null,
 ) : Card(surface = Ui.CARD_SURFACE, rail = Ui.ACCENT) {
 
+    private var answerHandler = onAnswer
+    private var skipHandler = onSkip
+
+    /** True once Claude Code is waiting for the answer, so Send and Skip do something. */
+    val isLive: Boolean get() = answerHandler != null
+
     private val blocks = questions.map { asked -> QuestionBlock(asked) { refresh() } }
-    private val sendChip = ActionChip("Send answer", primary = true) { answers()?.let(onAnswer) }
+    private val sendChip = ActionChip("Send answer", primary = true) { answers()?.let { given -> answerHandler?.invoke(given) } }
+    private val skipChip = ActionChip("Skip") { skipHandler?.invoke() }
     private val leftLabel = JBLabel().apply {
         font = JBFont.small()
         foreground = Ui.inkMuted
     }
+    private val waitingHint = ProseText(
+        "<font size=\"-1\" color=\"#${ColorUtil.toHex(Ui.inkMuted)}\">Waiting for Claude Code to ask for your answer. " +
+            "If another app, such as a notch, is showing this question, answer it there, " +
+            "or choose its Reply in terminal and answer here.</font>",
+    ).apply { isVisible = false }
+    private val hintTimer = Timer(WAITING_HINT_MILLIS) { revealWaitingHint() }.apply { isRepeats = false }
 
     init {
         border = JBUI.Borders.empty(10, 16, 12, 12)
@@ -61,15 +83,47 @@ internal class QuestionCard(
             BorderLayout.CENTER,
         )
         add(
-            JBPanel<JBPanel<*>>(FlowLayout(FlowLayout.LEFT, JBUI.scale(6), 0)).apply {
+            JBPanel<JBPanel<*>>(VerticalLayout(JBUI.scale(6))).apply {
                 isOpaque = false
-                add(sendChip)
-                add(ActionChip("Skip") { onSkip() })
-                add(leftLabel)
+                add(JBPanel<JBPanel<*>>(FlowLayout(FlowLayout.LEFT, JBUI.scale(6), 0)).apply {
+                    isOpaque = false
+                    add(sendChip)
+                    add(skipChip)
+                    add(leftLabel)
+                })
+                add(waitingHint)
             },
             BorderLayout.SOUTH,
         )
         refresh()
+    }
+
+    internal fun revealWaitingHint() {
+        if (isLive) return
+        waitingHint.isVisible = true
+        revalidate()
+        repaint()
+    }
+
+    /** Claude Code is now waiting for the answer: Send and Skip start working. */
+    fun bind(onAnswer: (Map<String, String>) -> Unit, onSkip: () -> Unit) {
+        answerHandler = onAnswer
+        skipHandler = onSkip
+        hintTimer.stop()
+        waitingHint.isVisible = false
+        refresh()
+        revalidate()
+        repaint()
+    }
+
+    override fun addNotify() {
+        super.addNotify()
+        if (!isLive) hintTimer.start()
+    }
+
+    override fun removeNotify() {
+        hintTimer.stop()
+        super.removeNotify()
     }
 
     /** What was chosen for every question, keyed by the question's text, or null while any question has no answer yet. */
@@ -83,7 +137,8 @@ internal class QuestionCard(
 
     private fun refresh() {
         val unanswered = blocks.count { it.answer() == null }
-        sendChip.isEnabled = unanswered == 0
+        sendChip.isEnabled = isLive && unanswered == 0
+        skipChip.isEnabled = isLive
         leftLabel.text = if (unanswered == 0 || questions.size == 1) "" else "$unanswered left"
     }
 }

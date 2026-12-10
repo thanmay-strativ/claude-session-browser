@@ -89,6 +89,29 @@ class TranscriptSnapshotTest : BasePlatformTestCase() {
         )
     }
 
+    fun testTheConversationStaysOnItsLastRowWhenTheReplyBoxGrows() {
+        val directory = Files.createTempDirectory("transcript-grow")
+        val view = TranscriptView(project, TranscriptFixtures.writeSession(directory, 12))
+        view.setSize(1000, 700)
+        PlatformTestUtil.waitWithEventsDispatching("Transcript did not finish loading", { view.isLoaded }, 120)
+        val scrollPane = TranscriptView::class.java.getDeclaredField("scrollPane").apply { isAccessible = true }.get(view) as javax.swing.JScrollPane
+        val bar = scrollPane.verticalScrollBar
+        fun hiddenBelow() = bar.maximum - (bar.value + bar.visibleAmount)
+
+        // Laid out for real, and at the end of the conversation, which is where a reader is.
+        SnapshotSupport.render(view, 1000, 700, "transcript-grow-before")
+        TranscriptView::class.java.getDeclaredMethod("stickAndScrollToBottom").apply { isAccessible = true }.invoke(view)
+        PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+        assertTrue("laid out, the conversation has a visible part", bar.visibleAmount > 0)
+        assertTrue("the conversation starts at its end, but ${hiddenBelow()} px are below", hiddenBelow() <= 2)
+
+        // A taller reply box (a long message, a pasted picture) leaves the conversation less room.
+        SnapshotSupport.render(view, 1000, 480, "transcript-grow-after")
+        PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+
+        assertTrue("the last rows are under the reply box, ${hiddenBelow()} px below the visible part", hiddenBelow() <= 2)
+    }
+
     fun testJumpPillSitsAtTheBottomOfTheConversation() {
         val view = openView(3)
         val pill = all(view, JumpToLatestPill::class.java).single()

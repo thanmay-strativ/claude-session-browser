@@ -35,6 +35,8 @@ data class PermissionRequest(
     val input: JsonObject,
     /** Claude Code's own offers for remembering the answer, sent back unchanged to accept one. */
     val suggestions: JsonArray,
+    /** The id of the tool call being asked about, the same one [ChatListener.onQuestionAsked] reported. */
+    val toolUseId: String? = null,
 )
 
 /** Everything the process reports. Called on the process's reader thread, never on the UI thread. */
@@ -49,6 +51,13 @@ interface ChatListener {
     fun onBlockCommitted()
 
     fun onPermissionRequest(request: PermissionRequest)
+
+    /**
+     * Claude has written a question for the person (an `AskUserQuestion` call), before Claude Code
+     * has asked whether it may run. A hook that holds the call (a notch app showing the question)
+     * delays that request, so waiting for it would leave the question invisible here meanwhile.
+     */
+    fun onQuestionAsked(toolUseId: String, input: JsonObject) {}
 
     /** One turn is over. [failure] is null on success, otherwise what Claude Code reported. */
     fun onTurnFinished(failure: String?)
@@ -295,7 +304,12 @@ class ClaudeChatProcess(
     private fun handleEvent(event: JsonObject) {
         when (event.stringOrNull("type")) {
             "stream_event" -> event.objectOrNull("event")?.let(::handleStreamEvent)
-            "assistant", "user" -> listener.onBlockCommitted()
+            "assistant" -> {
+                reportQuestions(event)
+                listener.onBlockCommitted()
+            }
+
+            "user" -> listener.onBlockCommitted()
             "control_request" -> handleControlRequest(event)
             "rate_limit_event" -> event.objectOrNull("rate_limit_info")?.let(::rateLimitsFrom)?.let(listener::onRateLimits)
             "prompt_suggestion" -> event.stringOrNull("suggestion")?.takeIf { it.isNotBlank() }?.let(listener::onPromptSuggestion)
@@ -304,6 +318,16 @@ class ClaudeChatProcess(
                 reportContextWindows(event)
                 listener.onTurnFinished(failureOf(event))
             }
+        }
+    }
+
+    private fun reportQuestions(assistantEvent: JsonObject) {
+        val content = assistantEvent.objectOrNull("message")?.get("content")?.takeIf { it.isJsonArray }?.asJsonArray ?: return
+        for (element in content) {
+            val block = element as? JsonObject ?: continue
+            if (block.stringOrNull("type") != "tool_use" || block.stringOrNull("name") != "AskUserQuestion") continue
+            val toolUseId = block.stringOrNull("id") ?: continue
+            listener.onQuestionAsked(toolUseId, block.objectOrNull("input") ?: JsonObject())
         }
     }
 
@@ -350,6 +374,7 @@ class ClaudeChatProcess(
                 description = request.stringOrNull("description"),
                 input = request.objectOrNull("input") ?: JsonObject(),
                 suggestions = request.get("permission_suggestions")?.takeIf { it.isJsonArray }?.asJsonArray ?: JsonArray(),
+                toolUseId = request.stringOrNull("tool_use_id"),
             ),
         )
     }

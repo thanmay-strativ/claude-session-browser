@@ -55,9 +55,9 @@ src/main/kotlin/com/mahadi/claudesessions/
   ui/StatsView.kt                 664  stats dialog + all chart components
   ui/SessionSettingsDialog.kt     349  environment (account) editor
   ui/DesignSystem.kt              870  validated palette, Card, Chip, ActionChip, OverflowRowLayout, StatTile, bar primitives
-  ui/TranscriptView.kt           1020  the conversation tab: header, search, follows the file, drives the chat process
+  ui/TranscriptView.kt           1065  the conversation tab: header, search, follows the file, drives the chat process
   ui/TranscriptRows.kt            870  every row: message cards (with image thumbnails), one-line tool rows, diffs, permission card
-  ui/QuestionCard.kt              279  Claude's multiple-choice questions as a picker: option rows, Other, Send answer, Skip
+  ui/QuestionCard.kt              334  Claude's multiple-choice questions as a picker: option rows, Other, Send answer, Skip
   ui/ChatInputBar.kt              951  reply box, send/stop and paperclip buttons, the Cmd+V action, the suggested next prompt, the / menu, model/effort/mode pickers, the status line under it, jump-to-latest pill
   ui/ChatAttachmentUi.kt          279  what a clipboard/drop holds (`ClipboardAttachments`), paste/drop handler, wrapping tray layout, attachment chip
   ui/ContextPickerUi.kt           454  the Context popup the paperclip opens: search box, Files/Folders lists, Global, Add All Open Files
@@ -76,11 +76,11 @@ src/main/kotlin/com/mahadi/claudesessions/
   UsageStatsService.kt            189  per-account usage from transcripts (14-day window)
   SessionResumer.kt               182  opens claude --resume in a terminal tab
   ClaudeSessionScanner.kt         290  transcript -> ClaudeSession list, saved between IDE starts, grown files read on
-  ClaudeChatProcess.kt            363  the headless claude process behind the reply box, and the note it gives Claude about having no terminal
+  ClaudeChatProcess.kt            388  the headless claude process behind the reply box, and the note it gives Claude about having no terminal
   TranscriptTail.kt                78  follows a growing transcript, parsing only whole new lines
   NewSession.kt                    40  a session id and transcript path before the file exists
   AskedQuestions.kt                54  reads an AskUserQuestion request, builds the answer
-  ClaudeTranscriptReader.kt       403  one transcript line -> TranscriptEntry list (+ model, mode, context size)
+  ClaudeTranscriptReader.kt       412  one transcript line -> TranscriptEntry list (+ model, mode, context size)
   CacheStatsService.kt            108  reads the Python CLI's JSON stats
   McpRegistrationService.kt       105  claude mcp add/remove, per-account config file
   SessionTags.kt                   80  derived (automatic) tags
@@ -222,10 +222,27 @@ so a session running in a terminal appears here as it happens.
   **A `PreToolUse` hook on `AskUserQuestion` gets the question first.** A notch or menu bar app that
   holds that hook (m_notch does, for 300s) shows its own card, and what it answers (or its "Skip", which is
   a `deny`) is the outcome; only when it lets go with no decision (its "Reply in terminal", or the timeout)
-  does Claude Code ask the panel. So with such an app running the picker appears after the hook is done
-  with the question. It also means `testAQuestionAnsweredFromThePanelReachesClaude` is off unless
+  does Claude Code ask the panel. That is why the panel does not wait for the request: the `assistant`
+  event carrying the `tool_use` (id and input) comes first, checked with Claude Code 2.1.340 (the request
+  that follows names the same `tool_use_id`). `ClaudeChatProcess` reports it as
+  `ChatListener.onQuestionAsked`, `TranscriptView.showAskedQuestion` puts a `QuestionCard` on screen at
+  once, keyed by the tool call id, and `showQuestion` connects the request to that card with
+  `QuestionCard.bind` when it arrives (`PermissionRequest.toolUseId`). Until then Send and Skip are quiet
+  and the rows can still be picked; after 1.5s a line says it is waiting for Claude Code and that another
+  app showing the question can answer it, or release it with its Reply in terminal. If the question is
+  dealt with elsewhere (answered or skipped in the notch) no request ever comes, and the question's
+  `tool_result` in the transcript (`dropQuestionCard`), the end of the turn or the process exiting takes
+  the card away. A row in the history reads as its question (`AskUserQuestion: Which colour?`), and opened
+  it lists the choices. `testAQuestionAnsweredFromThePanelReachesClaude` is off unless
   `CLAUDE_LIVE_QUESTION_TEST=1` is set too: each run pops a card on screen and is answered before the
   panel sees it.
+- **The conversation stays on its last row when the reply box grows.** `stickToBottom` was only
+  honoured when the messages column was resized, so a taller reply box (a long message, a pasted
+  picture) shrank the viewport from below and hid the last rows, such as a question's Send answer button.
+  The viewport's own resize now re-sticks too (`stayOnBottom`); `testTheConversationStaysOnItsLastRow...`
+  fails by exactly the box's growth (220px) without it. Note for tests: `ComponentEvent`s are not
+  delivered by `dispatchAllInvocationEventsInIdeEventQueue`, use `dispatchAllEventsInIdeEventQueue`, and
+  lay the view out with `SnapshotSupport.render`, since an unrealised view has a 0 by 0 viewport.
 - **Claude in Chrome needs `--chrome` under `-p`.** In a terminal, the Chrome tools (`mcp__claude-in-chrome__*`,
   20 of them) load when the account's `.claude.json` has `"claudeInChromeDefaultEnabled": true`. Under
   `claude -p` that setting is ignored: the `init` event had no Chrome tools and no `claude-in-chrome`
@@ -521,7 +538,7 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21     # JVM 21 is required
 ### Install into the running IDE
 
 ```bash
-# use the folder named after the PyCharm you run (PyCharm2026.3 as of 1.4.10)
+# use the folder named after the PyCharm you run (PyCharm2026.3 as of 1.4.11)
 PLUGINS="$HOME/Library/Application Support/JetBrains/PyCharm2026.3/plugins"
 rm -rf "$PLUGINS/claude-session-browser"
 unzip -q -o build/distributions/claude-session-browser-<version>.zip -d "$PLUGINS"
@@ -623,7 +640,7 @@ Verifier directly instead. Download `verifier-cli-<version>-all.jar` from Maven 
 **one line**:
 
 ```bash
-java -jar verifier-cli-1.411-all.jar check-plugin build/distributions/claude-session-browser-1.4.10.zip \
+java -jar verifier-cli-1.411-all.jar check-plugin build/distributions/claude-session-browser-1.4.11.zip \
   /Applications/PyCharm.app/Contents -verification-reports-dir /tmp/verifier-reports
 ```
 
@@ -709,6 +726,7 @@ itself. `since-build`/`until-build` in the descriptor should track `build.gradle
 | 1.4.8 | **Hover and selection line up**: the list rows stop painting their own hover and selection pill; `TreeHoverListener.DEFAULT.addTo(tree)` lets the IDE's tree look paint both from the tree's left edge; `SessionListSnapshotTest` renders with `DefaultTreeUI` and a real hovered row; **a two-row conversation header** (title and buttons, then facts and a 260px search box), about 80px instead of 150px; **a message sent while Claude works shows in place**: `queued_command` attachment lines are read as your message, so its early copy no longer sits stuck at the bottom; **a working line** slides along the top of the reply box while a turn runs; **pictures no longer draw over the reply box** while scrolling (`clip(shape)` instead of `clip = shape`) |
 | 1.4.9 | **Claude in Chrome works in the panel**: `chatArguments` passes `--chrome` when the account's `.claude.json` has `claudeInChromeDefaultEnabled` on (`chromeDefaultEnabled`), because `claude -p` ignores that setting and loaded no Chrome tools, so a chat could not run a browser test the terminal could; `ChatArgumentsTest` |
 | 1.4.10 | **Claude's questions are a picker**: an `AskUserQuestion` is shown as `QuestionCard` (option rows, multiple choice, an Other box, Send answer, Skip) and the answer goes back as `updatedInput.answers`, instead of the "cannot show yet" note; `AskedQuestions.kt`; `ActionChip` can be disabled; `ProseText` takes a measuring margin for bold text; `QuestionCardTest`, `AskedQuestionsTest`, an opt-in live test |
+| 1.4.11 | **A question always shows**: the picker appears as soon as Claude writes the question (`ChatListener.onQuestionAsked`), not when Claude Code asks for the answer, so a notch app holding the question no longer hides it; the card connects to the request when it comes (`QuestionCard.bind`, `PermissionRequest.toolUseId`), says what it is waiting for, and leaves if the question is answered elsewhere; an answered question reads as its question in the history; **the conversation stays on its last row when the reply box grows** (a pasted picture hid Send answer); `QuestionCardTest`, `ChatEventsTest`, `ClaudeTranscriptReaderTest`, `TranscriptSnapshotTest` |
 
 ---
 

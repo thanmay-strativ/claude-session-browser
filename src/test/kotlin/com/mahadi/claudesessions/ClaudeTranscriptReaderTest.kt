@@ -197,6 +197,30 @@ class ClaudeTranscriptReaderTest {
     }
 
     @Test
+    fun `a question Claude asked reads as the question, with its choices when the row is opened`() {
+        val input = com.google.gson.JsonParser.parseString(
+            """{"questions":[{"question":"Which colour?","header":"Colour","multiSelect":false,
+                "options":[{"label":"Red","description":"Choose red."},{"label":"Blue"}]}]}""",
+        ).asJsonObject
+        val block = JsonObject().apply {
+            addProperty("type", "tool_use")
+            addProperty("id", "toolu_q")
+            addProperty("name", "AskUserQuestion")
+            add("input", input)
+        }
+        val line = JsonObject().apply {
+            addProperty("type", "assistant")
+            addProperty("timestamp", "2026-03-04T09:00:09Z")
+            add("message", JsonObject().apply { add("content", JsonArray().apply { add(block) }) })
+        }.toString()
+
+        val entry = reader.parseLine(line)!!.entries.single()
+
+        assertEquals("AskUserQuestion: Which colour?", entry.text)
+        assertEquals("Which colour?\n- Red: Choose red.\n- Blue", entry.detail)
+    }
+
+    @Test
     fun `other system lines are not part of the conversation`() {
         assertNull(reader.parseLine(systemLine("stop_hook_summary", "hooks ran")))
         assertNull(reader.parseLine(systemLine("local_command", "something that is not command output")))

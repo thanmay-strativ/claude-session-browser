@@ -192,6 +192,92 @@ class QuestionCardTest : BasePlatformTestCase() {
         view.dispose()
     }
 
+    fun testACardWaitingForClaudeCodeCannotBeSentUntilItIsConnected() {
+        val outcome = Outcome()
+        val card = QuestionCard(listOf(dateQuestion))
+        val (send, skip) = all(card, ActionChip::class.java)
+
+        card.choiceRows[0].press()
+        assertFalse("not live yet", card.isLive)
+        assertFalse("an answer is chosen but Claude Code is not waiting for it", send.isEnabled)
+        assertFalse(skip.isEnabled)
+
+        card.bind(onAnswer = { outcome.answers = it }, onSkip = { outcome.skipped = true })
+
+        assertTrue(card.isLive)
+        assertTrue("the pick made while waiting is kept", send.isEnabled)
+        assertTrue(skip.isEnabled)
+        click(send)
+        assertEquals(mapOf(dateQuestion.question to dateQuestion.options[0].label), outcome.answers)
+    }
+
+    fun testAWaitingQuestionSaysWhatItIsWaitingFor() {
+        Motion.enabled = false
+        val card = QuestionCard(listOf(dateQuestion))
+        card.choiceRows[1].press()
+        card.revealWaitingHint()
+        SnapshotSupport.render(JPanel(java.awt.BorderLayout()).apply { add(card, java.awt.BorderLayout.NORTH) }, 900, 420, "question-card-waiting")
+        assertTrue("the hint takes room under the buttons", card.height > 250)
+
+        card.bind(onAnswer = {}, onSkip = {})
+        SnapshotSupport.render(JPanel(java.awt.BorderLayout()).apply { add(card, java.awt.BorderLayout.NORTH) }, 900, 420, "question-card-live")
+    }
+
+    private fun viewWithQuestion(): TranscriptView {
+        val session = TranscriptFixtures.rawSession(Files.createTempDirectory("question-early"), emptyList())
+        val view = TranscriptView(project, session)
+        view.setSize(900, 700)
+        PlatformTestUtil.waitWithEventsDispatching("Transcript did not finish loading", { view.isLoaded }, 120)
+        return view
+    }
+
+    private fun questionInput() = JsonParser.parseString(
+        """{"questions":[{"question":"Which colour?","header":"Colour","multiSelect":false,
+            "options":[{"label":"Red","description":"Choose red."},{"label":"Blue","description":"Choose blue."}]}]}""",
+    ).asJsonObject
+
+    private fun invoke(view: TranscriptView, name: String, vararg arguments: Any) {
+        val method = TranscriptView::class.java.declaredMethods.first { it.name == name && it.parameterCount == arguments.size }
+        method.isAccessible = true
+        method.invoke(view, *arguments)
+    }
+
+    fun testAQuestionShowsAtOnceThenBecomesLiveWhenClaudeCodeAsksForTheAnswer() {
+        val view = viewWithQuestion()
+
+        invoke(view, "showAskedQuestion", "toolu_q1", questionInput())
+        val card = all(view, QuestionCard::class.java).single()
+        assertFalse("shown before Claude Code has asked, as when a notch app is holding the question", card.isLive)
+
+        val request = PermissionRequest("req-q1", "AskUserQuestion", "AskUserQuestion", null, questionInput(), com.google.gson.JsonArray(), toolUseId = "toolu_q1")
+        invoke(view, "showPermission", request)
+
+        assertSame("the request finds the card already on screen", card, all(view, QuestionCard::class.java).single())
+        assertTrue(card.isLive)
+        view.dispose()
+    }
+
+    fun testAQuestionAnsweredElsewhereLeavesTheScreen() {
+        val view = viewWithQuestion()
+        invoke(view, "showAskedQuestion", "toolu_q2", questionInput())
+        assertEquals(1, all(view, QuestionCard::class.java).size)
+
+        invoke(view, "dropQuestionCard", "toolu_q2")
+
+        assertTrue("its result arrived in the transcript, so there is nothing left to ask", all(view, QuestionCard::class.java).isEmpty())
+        view.dispose()
+    }
+
+    fun testTheSameQuestionReportedTwiceIsShownOnce() {
+        val view = viewWithQuestion()
+
+        invoke(view, "showAskedQuestion", "toolu_q3", questionInput())
+        invoke(view, "showAskedQuestion", "toolu_q3", questionInput())
+
+        assertEquals(1, all(view, QuestionCard::class.java).size)
+        view.dispose()
+    }
+
     fun testAnUnreadableQuestionFallsBackToANote() {
         val request = PermissionRequest("req-bad", "AskUserQuestion", "AskUserQuestion", null, JsonParser.parseString("""{"questions":[]}""").asJsonObject, com.google.gson.JsonArray())
         val session = TranscriptFixtures.rawSession(Files.createTempDirectory("question-bad"), emptyList())

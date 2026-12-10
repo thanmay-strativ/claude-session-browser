@@ -1,5 +1,6 @@
 package com.mahadi.claudesessions.ui
 
+import com.google.gson.JsonObject
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ModalityState
@@ -122,6 +123,9 @@ class TranscriptView(
     private val transients = ArrayList<JComponent>()
     private val pendingPrompts = ArrayDeque<PendingPrompt>()
     private val permissionCards = ArrayList<JComponent>()
+
+    /** A question's card by the id of Claude's tool call, so the permission request for it finds the card already on screen. */
+    private val questionCards = HashMap<String, QuestionCard>()
     private var liveCard: LiveReplyCard? = null
     private var liveText = ""
     private val liveTimer = Timer(LIVE_RENDER_MILLIS) { renderLive() }.apply { isRepeats = false }
@@ -253,11 +257,15 @@ class TranscriptView(
             }
         }
         // A wider or narrower window re-wraps everything, which moves the bottom; stay on it.
-        messages.addComponentListener(object : ComponentAdapter() {
+        val stayOnBottom = object : ComponentAdapter() {
             override fun componentResized(event: ComponentEvent) {
                 if (loaded && stickToBottom) ApplicationManager.getApplication().invokeLater { scrollToBottom() }
             }
-        })
+        }
+        messages.addComponentListener(stayOnBottom)
+        // The reply box growing (a long message, a pasted picture) shrinks the conversation from below
+        // and used to hide the last rows, such as a question's Send answer button, under it.
+        scrollPane.viewport.addComponentListener(stayOnBottom)
 
         // The pill goes first so it is painted over the conversation, not under it.
         return JBPanel<JBPanel<*>>().apply {
@@ -474,6 +482,7 @@ class TranscriptView(
         missingToolsNoted.clear()
         transients.clear()
         permissionCards.clear()
+        questionCards.clear()
         pendingPrompts.clear()
         userPrompts.clear()
         toolCalls = 0
@@ -533,6 +542,7 @@ class TranscriptView(
                     addActivity(ToolRow(TranscriptEntry(EntryKind.TOOL_USE, "Result", toolName = "Result")).also { it.attachResult(entry) })
                 }
                 if (loaded) noteMissingTool(entry)
+                entry.toolUseId?.let(::dropQuestionCard)
             }
         }
         if (entry.kind != EntryKind.USER && !entry.isShellCommand) {
@@ -758,6 +768,7 @@ class TranscriptView(
         } else {
             failure?.let { addNote("Claude reported an error: $it", Ui.BAD) }
         }
+        questionCards.values.toList().forEach { dismissPermission(it) }
         refreshRunning()
         pollNowInBackground()
     }
@@ -795,8 +806,24 @@ class TranscriptView(
     }
 
     /**
-     * Claude's multiple-choice question, as a picker. If it is not shaped like one (no readable
-     * question) it is refused with a note, and Claude asks in plain text instead.
+     * Claude's question, shown the moment Claude writes it. Claude Code asks whether the question may
+     * be put to you a little later, or not at all when a hook answers it first (a notch app showing
+     * the same question): this card is there either way, and [showQuestion] connects it to the
+     * request if one comes. If the question is answered elsewhere, its result in the transcript
+     * takes the card away ([dropQuestionCard]).
+     */
+    private fun showAskedQuestion(toolUseId: String, input: JsonObject) {
+        if (questionCards.containsKey(toolUseId)) return
+        val questions = askedQuestionsOf(input)
+        if (questions.isEmpty()) return
+        val card = QuestionCard(questions)
+        questionCards[toolUseId] = card
+        showWaitingCard(card)
+    }
+
+    /**
+     * Claude Code is now waiting for the answer to a question. If it is not shaped like a picker (no
+     * readable question) it is refused with a note, and Claude asks in plain text instead.
      */
     private fun showQuestion(request: PermissionRequest) {
         val questions = askedQuestionsOf(request.input)
@@ -805,9 +832,19 @@ class TranscriptView(
             addNote("Claude asked a question this view could not read (${request.input.toString().take(MAX_NOTE_VALUE)}). Reply in plain text, or open the session in the Terminal.", Ui.ATTENTION)
             return
         }
-        lateinit var card: QuestionCard
-        card = QuestionCard(
-            questions,
+        val shown = request.toolUseId?.let { questionCards[it] }
+        if (shown != null) {
+            connectQuestion(shown, request)
+            return
+        }
+        val card = QuestionCard(questions)
+        connectQuestion(card, request)
+        request.toolUseId?.let { questionCards[it] = card }
+        showWaitingCard(card)
+    }
+
+    private fun connectQuestion(card: QuestionCard, request: PermissionRequest) {
+        card.bind(
             onAnswer = { answers ->
                 chat?.answer(request, answers)
                 dismissPermission(card)
@@ -817,7 +854,12 @@ class TranscriptView(
                 dismissPermission(card)
             },
         )
-        showWaitingCard(card)
+        refreshRunning()
+    }
+
+    /** The question was dealt with without the panel (answered in a notch app, say): its card has nothing left to ask. */
+    private fun dropQuestionCard(toolUseId: String) {
+        questionCards[toolUseId]?.let { dismissPermission(it) }
     }
 
     private fun showWaitingCard(card: JComponent) {
@@ -829,6 +871,7 @@ class TranscriptView(
 
     private fun dismissPermission(card: JComponent) {
         permissionCards.remove(card)
+        questionCards.values.remove(card)
         removeTransient(card)
         refreshRunning()
     }
@@ -849,6 +892,8 @@ class TranscriptView(
         override fun onBlockCommitted() = pollNowInBackground()
 
         override fun onPermissionRequest(request: PermissionRequest) = onEdt { showPermission(request) }
+
+        override fun onQuestionAsked(toolUseId: String, input: JsonObject) = onEdt { showAskedQuestion(toolUseId, input) }
 
         override fun onTurnFinished(failure: String?) = onEdt { finishTurn(failure) }
 

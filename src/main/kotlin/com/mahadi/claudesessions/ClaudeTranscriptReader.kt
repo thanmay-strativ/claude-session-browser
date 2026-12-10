@@ -348,10 +348,18 @@ class ClaudeTranscriptReader {
             "Task", "Agent" -> input.stringOrNull("description")
             "WebFetch" -> input.stringOrNull("url")
             "WebSearch" -> input.stringOrNull("query")
+            "AskUserQuestion" -> askedQuestionsOf(input).firstOrNull()?.question
             else -> null
         }
         return if (detail.isNullOrBlank()) name else "$name: ${detail.lineSequence().first().take(SUMMARY_LIMIT)}"
     }
+
+    /** A question and its choices as plain lines, so an opened row reads as what was asked. */
+    private fun askedQuestionsText(input: JsonObject): String? =
+        askedQuestionsOf(input).joinToString("\n\n") { asked ->
+            val choices = asked.options.map { option -> "- ${option.label}" + (option.description?.let { ": $it" } ?: "") }
+            (listOf(asked.question) + choices).joinToString("\n")
+        }.ifBlank { null }
 
     /** The whole input, readable: a full shell command, a prompt, a checklist, or compact JSON. */
     private fun toolDetail(name: String, input: JsonObject): String? {
@@ -368,6 +376,7 @@ class ClaudeTranscriptReader {
             "WebFetch" -> input.stringOrNull("url")
             "WebSearch" -> input.stringOrNull("query")
             "TodoWrite" -> checklistOf(input.get("todos"))
+            "AskUserQuestion" -> askedQuestionsText(input)
             else -> input.takeIf { it.size() > 0 }?.toString()
         }
         return detail?.takeIf { it.isNotBlank() }?.take(DETAIL_LIMIT)
