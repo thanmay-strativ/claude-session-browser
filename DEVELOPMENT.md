@@ -54,9 +54,10 @@ src/main/kotlin/com/mahadi/claudesessions/
   ui/SessionBrowserPanel.kt      1278  tool window: toolbar, tree, painted row renderer (hover and press feedback), context menu, New session
   ui/StatsView.kt                 664  stats dialog + all chart components
   ui/SessionSettingsDialog.kt     349  environment (account) editor
-  ui/DesignSystem.kt              857  validated palette, Card, Chip, ActionChip, OverflowRowLayout, StatTile, bar primitives
-  ui/TranscriptView.kt            989  the conversation tab: header, search, follows the file, drives the chat process
+  ui/DesignSystem.kt              870  validated palette, Card, Chip, ActionChip, OverflowRowLayout, StatTile, bar primitives
+  ui/TranscriptView.kt           1020  the conversation tab: header, search, follows the file, drives the chat process
   ui/TranscriptRows.kt            870  every row: message cards (with image thumbnails), one-line tool rows, diffs, permission card
+  ui/QuestionCard.kt              279  Claude's multiple-choice questions as a picker: option rows, Other, Send answer, Skip
   ui/ChatInputBar.kt              951  reply box, send/stop and paperclip buttons, the Cmd+V action, the suggested next prompt, the / menu, model/effort/mode pickers, the status line under it, jump-to-latest pill
   ui/ChatAttachmentUi.kt          279  what a clipboard/drop holds (`ClipboardAttachments`), paste/drop handler, wrapping tray layout, attachment chip
   ui/ContextPickerUi.kt           454  the Context popup the paperclip opens: search box, Files/Folders lists, Global, Add All Open Files
@@ -67,7 +68,7 @@ src/main/kotlin/com/mahadi/claudesessions/
   UsageProbe.kt                    60  runs `claude -p /usage` (no tokens) so 5h and 7d show before the first reply
   SlashCommands.kt                198  the commands behind the / menu: asks a short `claude -p` once per project, ranking, parsing
   ModelNames.kt                    47  claude-sonnet-5-5 -> "Sonnet 5.5", the models the picker offers
-  ui/TranscriptText.kt            261  wrapped prose and code panes
+  ui/TranscriptText.kt            270  wrapped prose and code panes
   ui/Markdown.kt                  268  Markdown subset to blocks and HTML, bare web addresses as links
   ui/Motion.kt                     48  the few animations, in one place, switchable off for tests
   McpRuntime.kt                   425  extract/install/upgrade the Python server (rebuilds a venv whose Python is gone), launchd agent
@@ -75,9 +76,10 @@ src/main/kotlin/com/mahadi/claudesessions/
   UsageStatsService.kt            189  per-account usage from transcripts (14-day window)
   SessionResumer.kt               182  opens claude --resume in a terminal tab
   ClaudeSessionScanner.kt         290  transcript -> ClaudeSession list, saved between IDE starts, grown files read on
-  ClaudeChatProcess.kt            354  the headless claude process behind the reply box, and the note it gives Claude about having no terminal
+  ClaudeChatProcess.kt            363  the headless claude process behind the reply box, and the note it gives Claude about having no terminal
   TranscriptTail.kt                78  follows a growing transcript, parsing only whole new lines
   NewSession.kt                    40  a session id and transcript path before the file exists
+  AskedQuestions.kt                54  reads an AskUserQuestion request, builds the answer
   ClaudeTranscriptReader.kt       403  one transcript line -> TranscriptEntry list (+ model, mode, context size)
   CacheStatsService.kt            108  reads the Python CLI's JSON stats
   McpRegistrationService.kt       105  claude mcp add/remove, per-account config file
@@ -202,6 +204,28 @@ so a session running in a terminal appears here as it happens.
   function in some setups), `--no-session-persistence` (or each probe leaves a session in the list), and
   the login in the environment (a bare `env -i` loses it). The set of `claude.ai` connectors in `init`
   changed between runs of the same command, so do not read a conclusion from one run.
+- **Claude's questions are a picker.** `AskUserQuestion` arrives as a `can_use_tool` request whose input is
+  `{questions: [{question, header, multiSelect, options: [{label, description}]}]}` (1 to 4 questions, 2 to 4
+  options each). `AskedQuestions.kt` reads it; `QuestionCard` shows each question with its options as
+  rows you click (round marker for one choice, square for several, "Choose any that apply"), an
+  **Other** row that opens a text box, **Send answer** (flat and inert until every question has an
+  answer, with "N left" when there are several) and **Skip**. The answer goes back as `allow` with
+  `updatedInput` = the same input plus `answers`, an object keyed by the question's text whose value is the
+  chosen label (several labels joined with ", ", or the typed words). Checked with Claude Code 2.1.340
+  against the real CLI: Claude receives "Your questions have been answered: ... = Blue" and carries on;
+  allowing without `answers` (what **Skip** does) gives "The user did not answer the questions", and
+  Claude says so rather than guessing. The card is a transient row like the permission card, and the
+  status line says "Waiting for your answer". Text in it is `ProseText(html, measureSlackPixels = 8)`:
+  bold paints a few pixels wider than Swing measures it, so a bold sentence that fitted a line by a
+  hair was measured one line short and lost its last line (`measureSlack` in `WrappedTextPane`; plain
+  text did not show it, and long all-bold sentences elsewhere could).
+  **A `PreToolUse` hook on `AskUserQuestion` gets the question first.** A notch or menu bar app that
+  holds that hook (m_notch does, for 300s) shows its own card, and what it answers (or its "Skip", which is
+  a `deny`) is the outcome; only when it lets go with no decision (its "Reply in terminal", or the timeout)
+  does Claude Code ask the panel. So with such an app running the picker appears after the hook is done
+  with the question. It also means `testAQuestionAnsweredFromThePanelReachesClaude` is off unless
+  `CLAUDE_LIVE_QUESTION_TEST=1` is set too: each run pops a card on screen and is answered before the
+  panel sees it.
 - **Claude in Chrome needs `--chrome` under `-p`.** In a terminal, the Chrome tools (`mcp__claude-in-chrome__*`,
   20 of them) load when the account's `.claude.json` has `"claudeInChromeDefaultEnabled": true`. Under
   `claude -p` that setting is ignored: the `init` event had no Chrome tools and no `claude-in-chrome`
@@ -497,7 +521,7 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21     # JVM 21 is required
 ### Install into the running IDE
 
 ```bash
-# use the folder named after the PyCharm you run (PyCharm2026.3 as of 1.4.9)
+# use the folder named after the PyCharm you run (PyCharm2026.3 as of 1.4.10)
 PLUGINS="$HOME/Library/Application Support/JetBrains/PyCharm2026.3/plugins"
 rm -rf "$PLUGINS/claude-session-browser"
 unzip -q -o build/distributions/claude-session-browser-<version>.zip -d "$PLUGINS"
@@ -599,7 +623,7 @@ Verifier directly instead. Download `verifier-cli-<version>-all.jar` from Maven 
 **one line**:
 
 ```bash
-java -jar verifier-cli-1.411-all.jar check-plugin build/distributions/claude-session-browser-1.4.9.zip \
+java -jar verifier-cli-1.411-all.jar check-plugin build/distributions/claude-session-browser-1.4.10.zip \
   /Applications/PyCharm.app/Contents -verification-reports-dir /tmp/verifier-reports
 ```
 
@@ -684,6 +708,7 @@ itself. `since-build`/`until-build` in the descriptor should track `build.gradle
 | 1.4.7 | **Bare web addresses are links**: `Markdown.BARE_URL` lifts an address written out in a reply (not a `[text](address)` target, not in a code span) out like a code span, so the `_` and `*` in it are not read as italics, and puts it back as `<a href>`; a full stop or comma after it stays outside; `MarkdownTest`; **a calmer list and conversation**: project rows drop the count pill and the rule after the name, session rows grow to 52px with no divider, the play button is a muted triangle until pointed at, and hover or selection is an inset pill; Claude's replies lose their card (`Card(outlined = false)`), the speaker pill becomes a dot and "Claude" / "You", Copy shows under the pointer only, reply text is one size larger and rows sit 14px apart; `SessionListSnapshotTest` |
 | 1.4.8 | **Hover and selection line up**: the list rows stop painting their own hover and selection pill; `TreeHoverListener.DEFAULT.addTo(tree)` lets the IDE's tree look paint both from the tree's left edge; `SessionListSnapshotTest` renders with `DefaultTreeUI` and a real hovered row; **a two-row conversation header** (title and buttons, then facts and a 260px search box), about 80px instead of 150px; **a message sent while Claude works shows in place**: `queued_command` attachment lines are read as your message, so its early copy no longer sits stuck at the bottom; **a working line** slides along the top of the reply box while a turn runs; **pictures no longer draw over the reply box** while scrolling (`clip(shape)` instead of `clip = shape`) |
 | 1.4.9 | **Claude in Chrome works in the panel**: `chatArguments` passes `--chrome` when the account's `.claude.json` has `claudeInChromeDefaultEnabled` on (`chromeDefaultEnabled`), because `claude -p` ignores that setting and loaded no Chrome tools, so a chat could not run a browser test the terminal could; `ChatArgumentsTest` |
+| 1.4.10 | **Claude's questions are a picker**: an `AskUserQuestion` is shown as `QuestionCard` (option rows, multiple choice, an Other box, Send answer, Skip) and the answer goes back as `updatedInput.answers`, instead of the "cannot show yet" note; `AskedQuestions.kt`; `ActionChip` can be disabled; `ProseText` takes a measuring margin for bold text; `QuestionCardTest`, `AskedQuestionsTest`, an opt-in live test |
 
 ---
 
@@ -770,7 +795,8 @@ cards, the Jump pill, and the session list rows. `./gradlew test` runs it all.
   prompt and then a red square as an image block to the real CLI (model picked by full id), and
   checks the reply lands where `NewSession` said it would, that the model saw the image, that the
   stored image reads back, and that a context window arrives. It spends a few tokens, so it only
-  runs with `CLAUDE_LIVE_TEST=1`.
+  runs with `CLAUDE_LIVE_TEST=1`. A second live test, for a multiple-choice question, needs
+  `CLAUDE_LIVE_QUESTION_TEST=1` as well (see "Claude's questions").
 
 - **Palette** — run through an OKLCH validator, not eyeballed. Numbers in §4.
 - **Per-account scoping** — proven on a copy of the real 73MB cache: migration attributed
@@ -859,8 +885,8 @@ the most-revisited single file appeared in 57 sessions.
   that changed. Cheap at ~460 sessions, unmeasured at several thousand.
 - **The conversation is not virtualised.** A 600-turn session is about 21,000 components, which
   resizes in roughly 65ms. Past a few thousand turns it would need a virtual list.
-- **AskUserQuestion is declined** with a note: the question UI is not built. Claude is told to ask
-  in plain text, and the card says so.
+- **A question that is not shaped like a picker** (no readable question, which Claude Code does not
+  send) is refused with a note and Claude is told to ask in plain text; see "Claude's questions" above.
 - **Replying needs the session's folder.** If the original working directory is gone, `claude
   --resume` cannot find the session from the fallback directory and the note shows its error.
 - **Pasting an image is proved with Swing's own paste on a real clipboard, not by pressing ⌘V in a

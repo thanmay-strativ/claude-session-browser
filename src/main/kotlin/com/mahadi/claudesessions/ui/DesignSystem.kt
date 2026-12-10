@@ -754,7 +754,7 @@ internal class ActionChip(
                 val wasArmed = armed
                 armed = false
                 repaint()
-                if (wasArmed && contains(event.point)) onClick()
+                if (wasArmed && isEnabled && contains(event.point)) onClick()
             }
         })
     }
@@ -763,6 +763,13 @@ internal class ActionChip(
         if (label == text) return
         label = text
         revalidate()
+        repaint()
+    }
+
+    /** A chip that cannot be used yet shows flat and quiet, and ignores a click. */
+    override fun setEnabled(enabled: Boolean) {
+        super.setEnabled(enabled)
+        cursor = Cursor.getPredefinedCursor(if (enabled) Cursor.HAND_CURSOR else Cursor.DEFAULT_CURSOR)
         repaint()
     }
 
@@ -782,7 +789,9 @@ internal class ActionChip(
         val canvas = Ui.antialiased(graphics.create())
         try {
             val radius = JBUI.scale(7)
+            val usable = isEnabled
             canvas.color = when {
+                !usable -> Ui.CHIP_SURFACE
                 primary && armed -> ColorUtil.darker(Ui.ACCENT, 1)
                 primary -> if (hovered) ColorUtil.brighter(Ui.ACCENT, 1) else Ui.ACCENT
                 armed -> Ui.TRACK
@@ -790,14 +799,18 @@ internal class ActionChip(
                 else -> Ui.CHIP_SURFACE
             }
             canvas.fillRoundRect(0, 0, width - 1, height - 1, radius, radius)
-            if (!primary) {
+            if (!primary || !usable) {
                 canvas.color = Ui.CARD_BORDER
                 canvas.drawRoundRect(0, 0, width - 1, height - 1, radius, radius)
             }
 
             canvas.font = font
             val metrics = canvas.fontMetrics
-            canvas.color = if (primary) Color.WHITE else Ui.inkMuted
+            canvas.color = when {
+                !usable -> ColorUtil.withAlpha(Ui.inkMuted, 0.55)
+                primary -> Color.WHITE
+                else -> Ui.inkMuted
+            }
             canvas.drawString(
                 label,
                 (width - metrics.stringWidth(label)) / 2,

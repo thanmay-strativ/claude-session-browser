@@ -49,6 +49,12 @@
     ]]></description>
 
     <change-notes><![CDATA[
+        <h4>1.4.10</h4>
+        <ul>
+            <li>When Claude asks you to choose, the question now shows in the conversation as a
+                picker: click an option (or several), type your own answer under Other, then Send
+                answer. Skip leaves it unanswered. Before, the panel said it could not show questions</li>
+        </ul>
         <h4>1.4.9</h4>
         <ul>
             <li>Claude in Chrome now works in a conversation tab: if you have it turned on, Claude can

@@ -207,6 +207,15 @@ class ClaudeChatProcess(
         write(controlResponse(request.requestId, decision))
     }
 
+    /** Answers a question Claude asked: [answers] maps each question's text to the choice made or the words typed. */
+    fun answer(request: PermissionRequest, answers: Map<String, String>) {
+        val decision = JsonObject().apply {
+            addProperty("behavior", "allow")
+            add("updatedInput", inputWithAnswers(request.input, answers))
+        }
+        write(controlResponse(request.requestId, decision))
+    }
+
     fun deny(request: PermissionRequest, message: String) {
         val decision = JsonObject().apply {
             addProperty("behavior", "deny")

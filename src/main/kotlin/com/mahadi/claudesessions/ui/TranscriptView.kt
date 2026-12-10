@@ -41,6 +41,7 @@ import com.mahadi.claudesessions.TranscriptMeta
 import com.mahadi.claudesessions.TranscriptTail
 import com.mahadi.claudesessions.TailUpdate
 import com.mahadi.claudesessions.UsageProbe
+import com.mahadi.claudesessions.askedQuestionsOf
 import com.mahadi.claudesessions.model.ClaudeSession
 import java.awt.BorderLayout
 import java.awt.Color
@@ -68,6 +69,7 @@ private val LOG = logger<TranscriptView>()
 
 private const val HEADER_TAG_LIMIT = 4
 private const val SEARCH_WIDTH = 260
+private const val MAX_NOTE_VALUE = 200
 private const val RENDER_BATCH = 40
 private const val POLL_MILLIS = 450L
 private const val LIVE_RENDER_MILLIS = 90
@@ -119,7 +121,7 @@ class TranscriptView(
     /** Rows that exist only on screen and always sit last: a half-written reply, a question, a not-yet-saved prompt. */
     private val transients = ArrayList<JComponent>()
     private val pendingPrompts = ArrayDeque<PendingPrompt>()
-    private val permissionCards = ArrayList<PermissionCard>()
+    private val permissionCards = ArrayList<JComponent>()
     private var liveCard: LiveReplyCard? = null
     private var liveText = ""
     private val liveTimer = Timer(LIVE_RENDER_MILLIS) { renderLive() }.apply { isRepeats = false }
@@ -735,7 +737,7 @@ class TranscriptView(
         val clock = "%d:%02d".format(seconds / 60, seconds % 60)
         val status = when {
             !running -> null
-            waiting -> "Waiting for your approval  ·  $clock"
+            waiting -> "Waiting for your ${if (permissionCards.any { it is QuestionCard }) "answer" else "approval"}  ·  $clock"
             else -> "${currentActivity ?: "Working"}  ·  $clock"
         }
         inputBar.setRunning(running, status)
@@ -774,8 +776,7 @@ class TranscriptView(
     private fun showPermission(request: PermissionRequest) {
         lastOwnActivityMillis = System.currentTimeMillis()
         if (request.toolName == "AskUserQuestion") {
-            chat?.deny(request, "Questions cannot be answered from this view yet. Ask in plain text instead.")
-            addNote("Claude asked a question this view cannot show yet. Reply in plain text, or open the session in the Terminal.", Ui.ATTENTION)
+            showQuestion(request)
             return
         }
         lateinit var card: PermissionCard
@@ -790,13 +791,43 @@ class TranscriptView(
                 dismissPermission(card)
             },
         )
+        showWaitingCard(card)
+    }
+
+    /**
+     * Claude's multiple-choice question, as a picker. If it is not shaped like one (no readable
+     * question) it is refused with a note, and Claude asks in plain text instead.
+     */
+    private fun showQuestion(request: PermissionRequest) {
+        val questions = askedQuestionsOf(request.input)
+        if (questions.isEmpty()) {
+            chat?.deny(request, "That question could not be shown in the Claude Sessions panel. Ask it in plain text instead.")
+            addNote("Claude asked a question this view could not read (${request.input.toString().take(MAX_NOTE_VALUE)}). Reply in plain text, or open the session in the Terminal.", Ui.ATTENTION)
+            return
+        }
+        lateinit var card: QuestionCard
+        card = QuestionCard(
+            questions,
+            onAnswer = { answers ->
+                chat?.answer(request, answers)
+                dismissPermission(card)
+            },
+            onSkip = {
+                chat?.allow(request, false)
+                dismissPermission(card)
+            },
+        )
+        showWaitingCard(card)
+    }
+
+    private fun showWaitingCard(card: JComponent) {
         permissionCards.add(card)
         addTransient(card)
         refreshRunning()
         stickAndScrollToBottom()
     }
 
-    private fun dismissPermission(card: PermissionCard) {
+    private fun dismissPermission(card: JComponent) {
         permissionCards.remove(card)
         removeTransient(card)
         refreshRunning()

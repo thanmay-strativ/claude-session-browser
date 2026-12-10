@@ -59,6 +59,14 @@ internal abstract class WrappedTextPane : JEditorPane() {
     private var measuredHeightAtWidth = 0
 
     /**
+     * Pixels taken off the width when measuring, for text that must never lose its last line. Bold
+     * text paints a few pixels wider than Swing measures it, so a sentence that fits a line by that
+     * little is measured one line short and the last line is cut off. Measuring slightly narrower
+     * can only ever leave a little spare room, never clip.
+     */
+    protected var measureSlack = 0
+
+    /**
      * Sizing the root view is enough. Calling `setSize` on the pane as well — the obvious thing —
      * invalidates the parent from inside a layout query, which sets the container revalidating in
      * a loop.
@@ -70,7 +78,7 @@ internal abstract class WrappedTextPane : JEditorPane() {
     private fun measuredHeight(width: Int): Int {
         if (width == measuredWidth) return measuredHeightAtWidth
         val root = (ui as TextUI).getRootView(this)
-        root.setSize(width.toFloat(), Int.MAX_VALUE.toFloat())
+        root.setSize((width - measureSlack).coerceAtLeast(1).toFloat(), Int.MAX_VALUE.toFloat())
         measuredHeightAtWidth = ceil(root.getPreferredSpan(View.Y_AXIS).toDouble()).toInt()
         measuredWidth = width
         return measuredHeightAtWidth
@@ -103,9 +111,10 @@ internal abstract class WrappedTextPane : JEditorPane() {
 }
 
 /** One run of prose: bold, italics, inline code, links, lists, quotes and tables, as HTML. */
-internal class ProseText(html: String) : WrappedTextPane() {
+internal class ProseText(html: String, measureSlackPixels: Int = 0) : WrappedTextPane() {
 
     init {
+        measureSlack = JBUI.scale(measureSlackPixels)
         editorKit = HTMLEditorKitBuilder.simple()
         putClientProperty(HONOR_DISPLAY_PROPERTIES, true)
         configure()

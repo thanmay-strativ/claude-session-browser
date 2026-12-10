@@ -110,6 +110,80 @@ class ClaudeChatProcessLiveTest : BasePlatformTestCase() {
         }
     }
 
+    /**
+     * Asks the real `claude` a multiple-choice question and answers it through [ClaudeChatProcess.answer].
+     *
+     * Off unless `CLAUDE_LIVE_QUESTION_TEST=1` as well, on its own: a question is also offered to any
+     * `PreToolUse` hook on `AskUserQuestion` in the account's settings, and one that shows it on screen
+     * (a notch or menu bar app) pops a "Which colour do you want?" card each run, then answers or skips
+     * it before the panel's own code ever sees the question, so the test fails with "never asked".
+     * Run it only on an account without such a hook.
+     */
+    fun testAQuestionAnsweredFromThePanelReachesClaude() {
+        if (System.getenv("CLAUDE_LIVE_TEST") != "1" || System.getenv("CLAUDE_LIVE_QUESTION_TEST") != "1") return
+
+        val workingDirectory = Files.createTempDirectory("chat-live-question")
+        val session = NewSession.create(workingDirectory.toString())
+        val turnFinished = CountDownLatch(1)
+        val turnFailure = AtomicReference<String?>("turn never finished")
+        val asked = AtomicReference<AskedQuestion?>(null)
+        val exitReport = AtomicReference<String?>(null)
+        lateinit var process: ClaudeChatProcess
+
+        process = ClaudeChatProcess(
+            session,
+            ChatOptions(model = "claude-haiku-5-5"),
+            object : ChatListener {
+                override fun onTextSoFar(text: String) {}
+
+                override fun onStatus(status: String?) {}
+
+                override fun onBlockCommitted() {}
+
+                override fun onPermissionRequest(request: PermissionRequest) {
+                    val question = askedQuestionsOf(request.input).firstOrNull()
+                    if (request.toolName != "AskUserQuestion" || question == null) {
+                        process.deny(request, "not expected in this test")
+                        return
+                    }
+                    asked.set(question)
+                    process.answer(request, mapOf(question.question to question.options.last().label))
+                }
+
+                override fun onTurnFinished(failure: String?) {
+                    turnFailure.set(failure)
+                    turnFinished.countDown()
+                }
+
+                override fun onExit(exitCode: Int, errorTail: String) {
+                    exitReport.set("exit $exitCode: $errorTail")
+                    turnFinished.countDown()
+                }
+            },
+        )
+
+        try {
+            process.start()
+            process.send("Use the AskUserQuestion tool once to ask me which colour I want, with options Red and Blue. After I answer, say in one short sentence exactly what I chose.")
+            assertTrue("No turn finished in time. ${exitReport.get().orEmpty()}", turnFinished.await(150, TimeUnit.SECONDS))
+            assertNull("Claude reported a failure. ${exitReport.get().orEmpty()}", turnFailure.get())
+
+            val question = asked.get()
+            assertNotNull("Claude never asked a question", question)
+            val chosen = question!!.options.last().label
+            val entries = TranscriptTail(session.transcriptPath).poll()?.entries.orEmpty()
+            val toolResults = entries.filter { it.kind == EntryKind.TOOL_RESULT }.map { it.text }
+            assertTrue("Claude should have been told the question was answered with $chosen, results were $toolResults", toolResults.any { it.contains("answered") && it.contains(chosen) })
+            val replies = entries.filter { it.kind == EntryKind.ASSISTANT }.map { it.text }
+            assertTrue("The reply should name $chosen, replies were $replies", replies.any { it.contains(chosen, ignoreCase = true) })
+            println("LIVE question answered: ${question.question} -> $chosen")
+        } finally {
+            process.close()
+            removeWhatTheRunLeftBehind(session.transcriptPath.parent)
+            runCatching { Files.deleteIfExists(workingDirectory) }
+        }
+    }
+
     fun testTheLimitsCanBeReadWithoutSendingAMessage() {
         if (System.getenv("CLAUDE_LIVE_TEST") != "1") return
 
