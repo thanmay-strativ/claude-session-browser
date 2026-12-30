@@ -49,6 +49,11 @@
     ]]></description>
 
     <change-notes><![CDATA[
+        <h4>1.4.12</h4>
+        <ul>
+            <li>The model list offers the new Opus 5.6 and Sonnet 5.6; a model you picked before
+                (Opus 5.5 or Sonnet 5.5) moves up to the new one on its own</li>
+        </ul>
         <h4>1.4.11</h4>
         <ul>
             <li>A question from Claude now always shows in the conversation, straight away, even when

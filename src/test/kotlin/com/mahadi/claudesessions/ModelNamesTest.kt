@@ -45,8 +45,14 @@ class ModelNamesTest {
 
     @Test
     fun `a short name saved by an earlier version becomes the listed model of that family`() {
-        assertEquals("claude-sonnet-5-5", ModelNames.migrated("sonnet"))
-        assertEquals("claude-opus-5-5", ModelNames.migrated("opus"))
+        assertEquals("claude-sonnet-5-6", ModelNames.migrated("sonnet"))
+        assertEquals("claude-opus-5-6", ModelNames.migrated("opus"))
+    }
+
+    @Test
+    fun `a saved pick that a newer model replaced moves up to it`() {
+        assertEquals("claude-sonnet-5-6", ModelNames.migrated("claude-sonnet-5-5"))
+        assertEquals("claude-opus-5-6", ModelNames.migrated("claude-opus-5-5"))
     }
 
     @Test

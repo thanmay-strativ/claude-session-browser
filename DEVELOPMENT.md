@@ -538,7 +538,7 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21     # JVM 21 is required
 ### Install into the running IDE
 
 ```bash
-# use the folder named after the PyCharm you run (PyCharm2026.3 as of 1.4.11)
+# use the folder named after the PyCharm you run (PyCharm2026.3 as of 1.4.12)
 PLUGINS="$HOME/Library/Application Support/JetBrains/PyCharm2026.3/plugins"
 rm -rf "$PLUGINS/claude-session-browser"
 unzip -q -o build/distributions/claude-session-browser-<version>.zip -d "$PLUGINS"
@@ -640,7 +640,7 @@ Verifier directly instead. Download `verifier-cli-<version>-all.jar` from Maven 
 **one line**:
 
 ```bash
-java -jar verifier-cli-1.411-all.jar check-plugin build/distributions/claude-session-browser-1.4.11.zip \
+java -jar verifier-cli-1.411-all.jar check-plugin build/distributions/claude-session-browser-1.4.12.zip \
   /Applications/PyCharm.app/Contents -verification-reports-dir /tmp/verifier-reports
 ```
 
@@ -726,6 +726,7 @@ itself. `since-build`/`until-build` in the descriptor should track `build.gradle
 | 1.4.8 | **Hover and selection line up**: the list rows stop painting their own hover and selection pill; `TreeHoverListener.DEFAULT.addTo(tree)` lets the IDE's tree look paint both from the tree's left edge; `SessionListSnapshotTest` renders with `DefaultTreeUI` and a real hovered row; **a two-row conversation header** (title and buttons, then facts and a 260px search box), about 80px instead of 150px; **a message sent while Claude works shows in place**: `queued_command` attachment lines are read as your message, so its early copy no longer sits stuck at the bottom; **a working line** slides along the top of the reply box while a turn runs; **pictures no longer draw over the reply box** while scrolling (`clip(shape)` instead of `clip = shape`) |
 | 1.4.9 | **Claude in Chrome works in the panel**: `chatArguments` passes `--chrome` when the account's `.claude.json` has `claudeInChromeDefaultEnabled` on (`chromeDefaultEnabled`), because `claude -p` ignores that setting and loaded no Chrome tools, so a chat could not run a browser test the terminal could; `ChatArgumentsTest` |
 | 1.4.10 | **Claude's questions are a picker**: an `AskUserQuestion` is shown as `QuestionCard` (option rows, multiple choice, an Other box, Send answer, Skip) and the answer goes back as `updatedInput.answers`, instead of the "cannot show yet" note; `AskedQuestions.kt`; `ActionChip` can be disabled; `ProseText` takes a measuring margin for bold text; `QuestionCardTest`, `AskedQuestionsTest`, an opt-in live test |
+| 1.4.12 | **The model list follows new models**: Opus 5.6 and Sonnet 5.6 replace the 5.5 rows in `ModelNames.CHOICES`, and a saved 5.5 pick moves up to its replacement (`ModelNames.SUPERSEDED`); Fable 5.2 stays but Claude Code asks for usage credits to run it; `ModelNamesTest` |
 | 1.4.11 | **A question always shows**: the picker appears as soon as Claude writes the question (`ChatListener.onQuestionAsked`), not when Claude Code asks for the answer, so a notch app holding the question no longer hides it; the card connects to the request when it comes (`QuestionCard.bind`, `PermissionRequest.toolUseId`), says what it is waiting for, and leaves if the question is answered elsewhere; an answered question reads as its question in the history; **the conversation stays on its last row when the reply box grows** (a pasted picture hid Send answer); `QuestionCardTest`, `ChatEventsTest`, `ClaudeTranscriptReaderTest`, `TranscriptSnapshotTest` |
 
 ---
