@@ -13,8 +13,8 @@
 -->
 <plugins>
     <plugin id="com.mahadi.claudesessions"
-            url="https://github.com/thanmay-strativ/claude-session-browser/releases/download/v1.4.11/claude-session-browser-1.4.11.zip"
-            version="1.4.11">
+            url="https://github.com/thanmay-strativ/claude-session-browser/releases/download/v1.4.12/claude-session-browser-1.4.12.zip"
+            version="1.4.12">
         <idea-version since-build="242" until-build="299.*"/>
     </plugin>
 </plugins>
